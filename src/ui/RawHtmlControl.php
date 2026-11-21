@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace anvildevxyz\smarttable\ui;
 
-use CraftCms\Cms\Ui\Controls\Control;
 use CraftCms\Cms\Ui\ControlPayload;
+use CraftCms\Cms\Ui\Controls\Control;
 use CraftCms\Cms\Ui\UiHtmlRenderer;
 
 /**

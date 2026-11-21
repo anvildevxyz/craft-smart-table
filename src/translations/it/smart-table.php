@@ -28,6 +28,7 @@ return [
     'Import CSV' => 'Importa CSV',
     'Max Rows' => 'Righe max.',
     'Min Rows' => 'Righe min.',
+    'Min Rows must be less than or equal to Max Rows.' => 'Il numero minimo di righe deve essere inferiore o uguale al numero massimo di righe.',
     'Missing field' => 'Campo mancante',
     'Not enough rows.' => 'Righe insufficienti.',
     'Relation source' => 'Fonte della relazione',

@@ -13,10 +13,6 @@ use craft\base\Field;
 use craft\base\InputSchemaFieldInterface;
 use craft\base\PreviewableFieldInterface;
 use craft\ckeditor\Field as CkeditorField;
-use CraftCms\Ckeditor\Field as NativeCkeditorField;
-use CraftCms\Ckeditor\Support\CkeditorAssets;
-use CraftCms\Ckeditor\Ui\Controls\CkeditorControl;
-use CraftCms\Cms\Ui\Controls\Control as UiControl;
 use craft\db\Table as DbTable;
 use craft\elements\Asset;
 use craft\elements\Category;
@@ -40,6 +36,10 @@ use craft\models\CategoryGroup;
 use craft\models\Section;
 use craft\models\UserGroup;
 use craft\models\Volume;
+use CraftCms\Ckeditor\Field as NativeCkeditorField;
+use CraftCms\Ckeditor\Support\CkeditorAssets;
+use CraftCms\Ckeditor\Ui\Controls\CkeditorControl;
+use CraftCms\Cms\Ui\Controls\Control as UiControl;
 use DateTime;
 use GraphQL\Type\Definition\InputObjectType;
 use GraphQL\Type\Definition\Type as GqlType;
@@ -687,6 +687,57 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
         $rules[] = [['minRows'], 'compare', 'compareAttribute' => 'maxRows', 'operator' => '<=', 'type' => 'number', 'when' => [$this, 'hasMaxRows']];
         $rules[] = [['maxRows'], 'compare', 'compareAttribute' => 'minRows', 'operator' => '>=', 'type' => 'number', 'when' => [$this, 'hasMinRows']];
         $rules[] = [['columns'], 'validateColumns'];
+        return $rules;
+    }
+
+    /**
+     * Craft 6 only. defineRules() above (Yii's array-rules convention,
+     * `[['attr'], 'methodOrValidatorName']`) is dead code there — Craft 6's
+     * Field::validate() reads getRules() instead (Laravel's convention,
+     * `'attr' => ['rule1', 'rule2']`), confirmed empirically: neither the
+     * built-in `compare` rule nor the `validateColumns` method-name rule
+     * above ever ran via validate() on a real, fully-booted Craft 6 field
+     * instance — validate() returned true unconditionally regardless of
+     * what defineRules() declared, silently letting invalid settings
+     * (duplicate/reserved column handles, minRows > maxRows) save with no
+     * error at all. This isn't a Craft-wide gap — craft\fields\PlainText's
+     * own getRules()-based validation works correctly — defineRules() is
+     * just the wrong hook to override on Craft 6, not an unsupported
+     * feature.
+     *
+     * validateColumns() itself is unchanged and still the source of truth
+     * for both platforms; this only bridges its *invocation* and its
+     * addError()-based result into Laravel's closure-rule contract, since
+     * addError()/hasErrors() do still work correctly when called directly
+     * on Craft 6 (confirmed) — validate() just never called them for us.
+     * clearErrors() before re-emitting via $fail() avoids double-reporting
+     * each message once from addError() and once from $fail().
+     *
+     * @return array<string, array<int, mixed>>
+     */
+    public function getRules(): array
+    {
+        if (!class_exists(UiControl::class)) {
+            return [];
+        }
+
+        $rules = parent::getRules();
+        $rules['minRows'] = ['nullable', 'integer', 'min:0'];
+        $rules['maxRows'] = ['nullable', 'integer', 'min:0'];
+        $rules['minRows'][] = function(string $attribute, mixed $value, \Closure $fail): void {
+            if ($this->hasMinRows() && $this->hasMaxRows() && $this->minRows > $this->maxRows) {
+                $fail(Craft::t('smart-table', 'Min Rows must be less than or equal to Max Rows.'));
+            }
+        };
+        $rules['columns'] = [function(string $attribute, mixed $value, \Closure $fail): void {
+            $this->validateColumns();
+            $messages = $this->getErrors('columns');
+            $this->clearErrors('columns');
+            foreach ($messages as $message) {
+                $fail($message);
+            }
+        }];
+
         return $rules;
     }
 

@@ -28,6 +28,7 @@ return [
     'Import CSV' => 'CSV importieren',
     'Max Rows' => 'Max. Zeilen',
     'Min Rows' => 'Min. Zeilen',
+    'Min Rows must be less than or equal to Max Rows.' => 'Min. Zeilen muss kleiner oder gleich Max. Zeilen sein.',
     'Missing field' => 'Fehlendes Feld',
     'Not enough rows.' => 'Nicht genug Zeilen.',
     'Relation source' => 'Beziehungsquelle',
