@@ -40,6 +40,7 @@ use CraftCms\Ckeditor\Field as NativeCkeditorField;
 use CraftCms\Ckeditor\Support\CkeditorAssets;
 use CraftCms\Ckeditor\Ui\Controls\CkeditorControl;
 use CraftCms\Cms\Ui\Controls\Control as UiControl;
+use CraftCms\Cms\Ui\Controls\ElementSelect;
 use DateTime;
 use GraphQL\Type\Definition\InputObjectType;
 use GraphQL\Type\Definition\Type as GqlType;
@@ -1905,12 +1906,22 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
             $type = $this->columnType($column);
             $elementClass = self::relationElementClass($type);
             if ($elementClass !== null) {
-                $cols[$colId] = $this->relationsColumnConfig($colId, $this->columnHeading($column), $type);
+                $nativeControl = class_exists(UiControl::class);
+                $cols[$colId] = $this->relationsColumnConfig($colId, $this->columnHeading($column), $type, $elementClass, $column);
                 foreach ($rows as $rowId => &$row) {
                     if (!is_array($row)) {
                         continue;
                     }
-                    $row[$colId] = $this->relationsCellHtml($inputId, $rowId, $colId, $elementClass, $column, $row[$colId] ?? []);
+                    $cell = $row[$colId] ?? [];
+                    // Craft 6: ElementSelect (relationsColumnConfig()'s
+                    // 'control' there) resolves elements from a plain list
+                    // of ids itself — the same list serializeValue() already
+                    // stores, confirmed via relationCellToIds(), the exact
+                    // helper it uses — so the cell's value just needs to be
+                    // that list, not pre-rendered HTML.
+                    $row[$colId] = $nativeControl
+                        ? self::relationCellToIds(is_array($cell) ? $cell : [])
+                        : $this->relationsCellHtml($inputId, $rowId, $colId, $elementClass, $column, $cell);
                 }
                 unset($row);
             } else {
@@ -2127,24 +2138,58 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
     }
 
     /**
-     * Relation cells are rendered as raw HTML (Craft's element-select widget),
-     * not a form-serializable scalar, so this column maps to editableTable.twig's
-     * 'html' type. The heading carries data attributes so the client JS can find
-     * this column's position and element type when a new row needs a fresh
-     * picker (see smart-table-field.js) — Craft's own table markup has no other
-     * way to identify which column a cloned cell belongs to.
+     * On Craft 5, relation cells are rendered as raw HTML (Craft's
+     * element-select widget), not a form-serializable scalar, so this
+     * column maps to editableTable.twig's 'html' type. The heading
+     * carries data attributes so the client JS can find this column's
+     * position and element type when a new row needs a fresh picker (see
+     * smart-table-field.js) — Craft's own table markup has no other way
+     * to identify which column a cloned cell belongs to.
      *
+     * On Craft 6, the column uses ElementSelect directly — Craft's own
+     * native relation-picker control, already registered client-side
+     * (confirmed: its component resolves correctly even for a real,
+     * saved row in the browser, unlike RawHtmlControl, which has no
+     * client component of its own at all — see that class's docblock).
+     * No pre-rendered HTML needed; see inputHtml()'s caller for the
+     * matching per-cell value change this requires.
+     *
+     * @param ColumnConfig $column
      * @return array{headingHtml: string, type?: string, control?: UiControl}
      */
-    private function relationsColumnConfig(int|string $colId, string $heading, string $typeKey): array
+    private function relationsColumnConfig(int|string $colId, string $heading, string $typeKey, string $elementClass, array $column): array
     {
         return [
             'headingHtml' => $this->markerHeadingHtml($heading, [
                 'smarttable-relations-col' => $colId,
                 'smarttable-relations-type' => $typeKey,
             ]),
-            ...self::rawHtmlColumnType(),
+            ...self::relationsControlType($elementClass, $column),
         ];
+    }
+
+    /**
+     * @param ColumnConfig $column
+     * @return array{type: string}|array{control: UiControl}
+     */
+    private static function relationsControlType(string $elementClass, array $column): array
+    {
+        if (!class_exists(UiControl::class)) {
+            return ['type' => 'html'];
+        }
+
+        $restriction = self::relationPickerRestriction($elementClass, $column);
+        $control = ElementSelect::make([])
+            ->elementType($elementClass)
+            ->viewMode(ElementSelect::VIEW_MODE_LIST_INLINE);
+        if ($restriction['criteria'] !== []) {
+            $control->criteria($restriction['criteria']);
+        }
+        if ($restriction['sources'] !== []) {
+            $control->sources($restriction['sources']);
+        }
+
+        return ['control' => $control];
     }
 
     /**
