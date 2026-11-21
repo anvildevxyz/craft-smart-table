@@ -12,6 +12,8 @@ use craft\base\Field;
 use craft\base\InputSchemaFieldInterface;
 use craft\base\PreviewableFieldInterface;
 use craft\ckeditor\Field as CkeditorField;
+use CraftCms\Ckeditor\Field as NativeCkeditorField;
+use CraftCms\Ckeditor\Support\CkeditorAssets;
 use craft\db\Table as DbTable;
 use craft\elements\Asset;
 use craft\elements\Category;
@@ -1665,7 +1667,16 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
         }
 
         $sourceField = Craft::$app->getFields()->getFieldByUid($this->toolbarSourceFieldUid);
-        if (!$sourceField instanceof CkeditorField) {
+        // craft\ckeditor\Field doesn't exist on Craft 6 at all (the ckeditor
+        // package ships no legacy bridge — confirmed, unlike core Craft
+        // namespaces). `instanceof` against a nonexistent class silently
+        // returns false rather than erroring, so without this second check
+        // this method would always fall through to the default toolbar on
+        // Craft 6, silently — no error, just the "reuse toolbar" feature
+        // quietly never working. Both checks are safe on both platforms:
+        // whichever class doesn't exist on the running platform just never
+        // matches.
+        if (!$sourceField instanceof CkeditorField && !$sourceField instanceof NativeCkeditorField) {
             return self::DEFAULT_TOOLBAR;
         }
 
@@ -1677,6 +1688,14 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
     {
         $view = Craft::$app->getView();
         $view->registerAssetBundle(SmartTableFieldAsset::class);
+
+        // Craft 6: there's no AssetBundle to depend on anymore (see
+        // SmartTableFieldAsset), so the field-settings-specific CKEditor
+        // assets (used by the toolbar preview below) need registering
+        // directly through the new service.
+        if (class_exists(CkeditorAssets::class)) {
+            app(CkeditorAssets::class)->registerFieldSettingsAssets();
+        }
 
         $inputId = 'columns';
         $rows = [];
@@ -1815,8 +1834,14 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
         }
 
         $view = Craft::$app->getView();
-        // SmartTableFieldAsset depends on CkeditorAsset, which registers it too.
+        // SmartTableFieldAsset depends on CkeditorAsset, which registers it too
+        // on Craft 5. Craft 6 has no such AssetBundle (see SmartTableFieldAsset),
+        // so the editor assets this field's rich-text cells need go through the
+        // new service directly instead.
         $view->registerAssetBundle(SmartTableFieldAsset::class);
+        if (class_exists(CkeditorAssets::class)) {
+            app(CkeditorAssets::class)->registerEditorAssets();
+        }
 
         $inputId = $this->getInputId();
         $rows = is_array($value) ? $value : [];
