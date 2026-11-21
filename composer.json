@@ -27,8 +27,8 @@
     },
     "require": {
         "php": "^8.2",
-        "craftcms/cms": "^5.10.0",
-        "craftcms/ckeditor": "^5.7"
+        "craftcms/cms": "^5.10.0 || ^6.0",
+        "craftcms/ckeditor": "^5.7 || ^6.0"
     },
     "require-dev": {
         "craftcms/ecs": "dev-main",
