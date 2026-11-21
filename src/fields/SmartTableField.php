@@ -6,6 +6,7 @@ require_once dirname(__DIR__) . '/compat/InputSchemaFieldInterface.php';
 
 use anvildevxyz\smarttable\assetbundles\SmartTableFieldAsset;
 use anvildevxyz\smarttable\gql\SmartTableRowType;
+use anvildevxyz\smarttable\ui\RawHtmlControl;
 use Craft;
 use craft\base\ElementInterface;
 use craft\base\Field;
@@ -14,6 +15,8 @@ use craft\base\PreviewableFieldInterface;
 use craft\ckeditor\Field as CkeditorField;
 use CraftCms\Ckeditor\Field as NativeCkeditorField;
 use CraftCms\Ckeditor\Support\CkeditorAssets;
+use CraftCms\Ckeditor\Ui\Controls\CkeditorControl;
+use CraftCms\Cms\Ui\Controls\Control as UiControl;
 use craft\db\Table as DbTable;
 use craft\elements\Asset;
 use craft\elements\Category;
@@ -1750,7 +1753,7 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
                 'source' => [
                     'headingHtml' => $this->markerHeadingHtml(Craft::t('smart-table', 'Relation source'), ['smarttable-settings-source-col' => true]),
                     'info' => Craft::t('smart-table', 'Select the sections, volumes, category groups, or user groups this column’s relations are limited to. Leave blank to allow any.'),
-                    'type' => 'html',
+                    ...self::rawHtmlColumnType(),
                     'class' => 'smarttable-conditional-cell',
                 ],
                 'width' => [
@@ -1860,9 +1863,22 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
                 }
                 unset($row);
             } else {
+                $richtextControl = $type === 'richtext' && class_exists(UiControl::class);
                 $cols[$colId] = [
                     'heading' => $this->columnHeading($column),
-                    'type' => $type,
+                    ...($richtextControl
+                        // Craft 6: editableTable's 'richtext' column type doesn't
+                        // exist in the rewritten Ui\Controls\TableColumn at all
+                        // (confirmed, same as 'html' — see RawHtmlControl's
+                        // docblock). CkeditorControl is Craft's own real control
+                        // for this, already registered by the ckeditor plugin —
+                        // its non-Vue fallback renders a plain textarea (the same
+                        // degradation Craft's own native CKEditor fields get
+                        // under this legacy-bridged rendering path, not something
+                        // specific to this plugin), which still round-trips
+                        // through purifyRichTextCell() on save exactly as before.
+                        ? ['control' => CkeditorControl::make([])]
+                        : ['type' => $type]),
                 ];
                 if ($type === 'select') {
                     $cols[$colId]['options'] = $this->selectOptions($column);
@@ -2045,6 +2061,21 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
     }
 
     /**
+     * The column-config fragment for a cell whose value is pre-built HTML,
+     * rendered verbatim — editableTable.twig's old `'html'` column type on
+     * Craft 5, and RawHtmlControl on Craft 6, where that type doesn't exist
+     * at all (confirmed empirically, see RawHtmlControl's docblock).
+     *
+     * @return array{type: string}|array{control: UiControl}
+     */
+    private static function rawHtmlColumnType(): array
+    {
+        return class_exists(UiControl::class)
+            ? ['control' => RawHtmlControl::make([])]
+            : ['type' => 'html'];
+    }
+
+    /**
      * Relation cells are rendered as raw HTML (Craft's element-select widget),
      * not a form-serializable scalar, so this column maps to editableTable.twig's
      * 'html' type. The heading carries data attributes so the client JS can find
@@ -2052,7 +2083,7 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
      * picker (see smart-table-field.js) — Craft's own table markup has no other
      * way to identify which column a cloned cell belongs to.
      *
-     * @return array{headingHtml: string, type: string}
+     * @return array{headingHtml: string, type?: string, control?: UiControl}
      */
     private function relationsColumnConfig(int|string $colId, string $heading, string $typeKey): array
     {
@@ -2061,7 +2092,7 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
                 'smarttable-relations-col' => $colId,
                 'smarttable-relations-type' => $typeKey,
             ]),
-            'type' => 'html',
+            ...self::rawHtmlColumnType(),
         ];
     }
 
