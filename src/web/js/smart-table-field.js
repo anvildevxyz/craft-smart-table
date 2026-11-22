@@ -4,7 +4,35 @@
   }
   window.__smartTableInitialized = true;
 
+  // Craft 6: register the Vue twin of RawHtmlControl so <craft-table-ui>
+  // can mount it. Relation-source settings no longer use this (Choice does),
+  // but any remaining raw-html column still needs a registered component.
+  if (typeof window.Cp?.booting === 'function') {
+    window.Cp.booting((app) => {
+      app.$components.register('smart-table:raw-html', {
+        props: {
+          control: {type: Object, required: true},
+          value: {default: null},
+          editable: {type: Boolean, default: true},
+        },
+        emits: ['update:value', 'change'],
+        computed: {
+          html() {
+            return typeof this.value === 'string' ? this.value : '';
+          },
+        },
+        template: '<div class="smart-table-raw-html" v-html="html"></div>',
+      });
+    });
+  }
+
   const DEFAULT_TOOLBAR_ITEMS = ['bold', 'italic', 'link', 'bulletedList'];
+  // Craft 6 still ships a Craft.EditableTable global in some builds, but the
+  // live grid is <craft-table-ui> (no Garnish widget on the <table>). Detect
+  // the real runtime, not just the class's existence.
+  function isCraftTableUi(tableOrRoot) {
+    return !!tableOrRoot?.closest?.('craft-table-ui') || tableOrRoot?.tagName === 'CRAFT-TABLE-UI';
+  }
 
   function readJsonScript(root, selector, fallback) {
     const script = root?.querySelector(selector);
@@ -646,6 +674,9 @@
   }
 
   document.querySelectorAll('.smarttable-scroll table.editable').forEach((table) => {
+    if (isCraftTableUi(table)) {
+      return;
+    }
     const relationsColumns = scanRelationsColumns(table);
 
     const refreshRows = (rows) => {
@@ -950,7 +981,22 @@
     );
   }
 
-  document.querySelectorAll('.smarttable-settings table.editable').forEach((table) => {
+  document.querySelectorAll('.smarttable-settings table.editable, .smarttable-settings craft-table-ui').forEach((root) => {
+    const table = root.tagName === 'CRAFT-TABLE-UI' ? root.querySelector('table') : root;
+    if (!table) {
+      return;
+    }
+
+    // Craft 6 Vue table: unhide conditional columns (CSS shows their content;
+    // a mistaken collapse from older JS may still have left th[hidden]).
+    if (isCraftTableUi(root) || isCraftTableUi(table)) {
+      table.querySelectorAll('th.smarttable-conditional-cell, td.smarttable-conditional-cell').forEach((cell) => {
+        cell.hidden = false;
+        cell.style.removeProperty('display');
+      });
+      return;
+    }
+
     const wrapper = table.closest('.smarttable-settings');
     const indices = scanSettingsColumns(table);
     if (indices.optionsIndex === null && indices.sourceIndex === null) {

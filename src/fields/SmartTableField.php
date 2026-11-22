@@ -37,10 +37,14 @@ use craft\models\Section;
 use craft\models\UserGroup;
 use craft\models\Volume;
 use CraftCms\Ckeditor\Field as NativeCkeditorField;
+use CraftCms\Ckeditor\Settings as CkeditorSettings;
 use CraftCms\Ckeditor\Support\CkeditorAssets;
+use CraftCms\Ckeditor\Support\CkeditorConfig;
 use CraftCms\Ckeditor\Ui\Controls\CkeditorControl;
+use CraftCms\Cms\Ui\Controls\Choice;
 use CraftCms\Cms\Ui\Controls\Control as UiControl;
 use CraftCms\Cms\Ui\Controls\ElementSelect;
+use CraftCms\Cms\Ui\Enums\ChoicePresentation;
 use DateTime;
 use GraphQL\Type\Definition\InputObjectType;
 use GraphQL\Type\Definition\Type as GqlType;
@@ -1753,10 +1757,17 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
         }
 
         $inputId = 'columns';
+        $craft6Ui = class_exists(UiControl::class);
         $rows = [];
         foreach ($this->columns as $colId => $column) {
             $row = $column;
-            $row['source'] = $this->sourceCellHtml($inputId, $colId, $column);
+            // Craft 6's <craft-table-ui> owns cell values in Vue — pre-rendered
+            // checkbox HTML (Craft 5) never participates in that model. Pass
+            // selected handles + per-row options instead; Choice mounts a
+            // real multi-select control (see source column config below).
+            $row['source'] = $craft6Ui
+                ? $this->sourceCellValue($column)
+                : $this->sourceCellHtml($inputId, $colId, $column);
             $rows[$colId] = $row;
         }
 
@@ -1805,7 +1816,18 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
                 'source' => [
                     'headingHtml' => $this->markerHeadingHtml(Craft::t('smart-table', 'Relation source'), ['smarttable-settings-source-col' => true]),
                     'info' => Craft::t('smart-table', 'Select the sections, volumes, category groups, or user groups this column’s relations are limited to. Leave blank to allow any.'),
-                    ...self::rawHtmlColumnType(),
+                    ...($craft6Ui
+                        // Pre-built Choice with the full option list: TableColumn::control()
+                        // returns a provided `control` as-is and never reapplies
+                        // per-row cellOptions onto it, so type-specific options
+                        // can't be swapped per row. Union of every relations
+                        // type's sources is still correct — validateColumns()
+                        // rejects handles that don't exist for the chosen type.
+                        ? ['control' => Choice::make([])
+                            ->multiple()
+                            ->presentation(ChoicePresentation::Checkboxes)
+                            ->options($this->allRelationSourceChoiceOptions())]
+                        : self::rawHtmlColumnType()),
                     'class' => 'smarttable-conditional-cell',
                 ],
                 'width' => [
@@ -1930,16 +1952,13 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
                     'heading' => $this->columnHeading($column),
                     ...($richtextControl
                         // Craft 6: editableTable's 'richtext' column type doesn't
-                        // exist in the rewritten Ui\Controls\TableColumn at all
-                        // (confirmed, same as 'html' — see RawHtmlControl's
-                        // docblock). CkeditorControl is Craft's own real control
-                        // for this, already registered by the ckeditor plugin —
-                        // its non-Vue fallback renders a plain textarea (the same
-                        // degradation Craft's own native CKEditor fields get
-                        // under this legacy-bridged rendering path, not something
-                        // specific to this plugin), which still round-trips
-                        // through purifyRichTextCell() on save exactly as before.
-                        ? ['control' => CkeditorControl::make([])]
+                        // exist in the rewritten Ui\Controls\TableColumn at all.
+                        // An empty CkeditorControl::make([]) mounts but throws
+                        // TypeError (module.default is not a function) — the
+                        // Vue component needs a real editor module + assets.
+                        // richTextControl() builds the same shape Craft's own
+                        // CKEditor field uses, scoped to this field's toolbar.
+                        ? ['control' => $this->richTextControl()]
                         : ['type' => $type]),
                 ];
                 if ($type === 'select') {
@@ -2059,6 +2078,126 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
         ]) . Html::a(Craft::t('smart-table', 'Export JSON'), $urlFor('json'), [
             'class' => 'smarttable-export-link',
         ]), ['class' => 'smarttable-export-links']);
+    }
+
+    /**
+     * Craft 6 only. A CkeditorControl configured with a real editor module,
+     * assets, and globals — what the Vue `ckeditor:editor` component needs
+     * to mount. Mirrors CraftCms\Ckeditor\Field::uiControl()'s construction,
+     * trimmed to the toolbar buttons this field actually supports.
+     */
+    private function richTextControl(): CkeditorControl
+    {
+        $toolbar = $this->resolvedToolbar();
+        $assets = app(CkeditorAssets::class);
+        [$imports, $pluginRefs, $namespaces] = CkeditorConfig::getImports(
+            $toolbar,
+            ['MediaEmbedToolbar', 'WordCount'],
+            null,
+        );
+
+        $uiLanguage = CkeditorAssets::uiLanguage();
+        $importCompliantUiLanguage = CkeditorAssets::getImportCompliantLanguage($uiLanguage);
+        $configPlugins = '[' . implode(',', $pluginRefs) . ']';
+        $licenseKey = Json::encode(app(CkeditorSettings::class)->getLicenseKey());
+        $toolbarJs = Json::encode($toolbar);
+        $languageJs = Json::encode([
+            'ui' => $uiLanguage,
+            'content' => Craft::$app->language,
+        ]);
+
+        $module = <<<JS
+$imports
+import coreTranslations from 'ckeditor5/translations/$importCompliantUiLanguage.js';
+import {create} from '@craftcms/ckeditor';
+
+export default async function (element, options = {}) {
+  const config = {
+    translations: [coreTranslations],
+    language: $languageJs,
+    licenseKey: $licenseKey,
+    plugins: $configPlugins,
+    removePlugins: ['MediaEmbedToolbar', 'WordCount'],
+    toolbar: {items: $toolbarJs},
+    craftOwner: options.owner ?? null,
+  };
+  const editor = await create(element, config);
+  if (options.readOnly) {
+    editor.enableReadOnlyMode('craft-read-only');
+  }
+  return editor;
+}
+JS;
+
+        $editorAssets = $assets->editorAssetUrls();
+        $packageAssets = $assets->packageAssetUrls($namespaces);
+        $containerId = sprintf('cke-smarttable-%s', StringHelper::randomString(10));
+
+        return CkeditorControl::make([])
+            ->module($module)
+            ->containerId($containerId)
+            ->assets(array_map(
+                static fn(string $key): array => array_values(array_unique([
+                    ...($editorAssets[$key] ?? []),
+                    ...($packageAssets[$key] ?? []),
+                ])),
+                ['styles' => 'styles', 'scripts' => 'scripts', 'modules' => 'modules'],
+            ))
+            ->globals($assets->editorGlobals());
+    }
+
+    /**
+     * Craft 6 settings cell for Relation source: the selected handles only.
+     * Option lists live on the column's Choice control (see getSettingsHtml()).
+     *
+     * @param ColumnConfig $column
+     * @return array<int, string>
+     */
+    private function sourceCellValue(array $column): array
+    {
+        $raw = $column['source'] ?? null;
+        $hasErrors = is_array($raw) && array_key_exists('value', $raw) && !empty($raw['hasErrors']);
+
+        return self::sourceHandles(['source' => $hasErrors ? $raw['value'] : $raw]);
+    }
+
+    /**
+     * Every relations type's sources as Choice options, labeled with the
+     * element kind so a section handle and a volume handle that share a
+     * name stay distinguishable in the settings checklist.
+     *
+     * @return list<array{label: string, value: string}>
+     */
+    private function allRelationSourceChoiceOptions(): array
+    {
+        $options = [];
+        $seen = [];
+        foreach (self::COLUMN_TYPES as $typeKey => $type) {
+            $elementClass = $type['elementType'] ?? null;
+            if ($elementClass === null) {
+                continue;
+            }
+            $kind = match ($elementClass) {
+                Entry::class => Craft::t('smart-table', 'Entries'),
+                Asset::class => Craft::t('smart-table', 'Assets'),
+                Category::class => Craft::t('smart-table', 'Categories'),
+                User::class => Craft::t('smart-table', 'Users'),
+                default => $typeKey,
+            };
+            foreach (self::allSourcesFor($elementClass) as $source) {
+                $handle = $source['handle'];
+                if ($handle === '' || isset($seen[$handle])) {
+                    continue;
+                }
+                $seen[$handle] = true;
+                $options[] = [
+                    'label' => $kind . ': ' . $source['name'],
+                    'value' => $handle,
+                ];
+            }
+        }
+
+        return $options;
     }
 
     /**

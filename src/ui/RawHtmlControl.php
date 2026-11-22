@@ -40,14 +40,10 @@ final class RawHtmlControl extends Control
 
     public function component(): string
     {
-        // Never actually mounted: Smart Table's field settings and input
-        // both render exclusively through the legacy/bridged "non-Vue HTML
-        // fallback" path (renderHtml() above), which TableColumn::control()
-        // still requires every registered Control to be able to reach
-        // (resolved once at registration time), so this just needs to be a
-        // syntactically valid, unique component name — it's never resolved
-        // against a real Vue component registry in this plugin's own
-        // rendering path.
+        // Registered client-side via window.Cp.booting in smart-table-field.js
+        // so <craft-table-ui> can mount it. Settings' Relation source column
+        // no longer uses this (Choice checkboxes do); kept for any remaining
+        // raw-HTML cells and for TableColumn::control()'s registration check.
         return 'smart-table:raw-html';
     }
 }
