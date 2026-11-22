@@ -1,13 +1,17 @@
 (function () {
-  if (window.__smartTableInitialized) {
-    return;
-  }
-  window.__smartTableInitialized = true;
+  // Craft 6's CP keeps `window` across Inertia navigations. Document-level
+  // listeners must register once; per-table setup must re-run for new DOM.
+  // Drop the pre-SPA guard so a refreshed asset can still bind after an
+  // older copy of this file already ran in the same window.
+  delete window.__smartTableInitialized;
+  const listenersBound = !!window.__smartTableListenersBound;
+  window.__smartTableListenersBound = true;
 
   // Craft 6: register the Vue twin of RawHtmlControl so <craft-table-ui>
   // can mount it. Relation-source settings no longer use this (Choice does),
   // but any remaining raw-html column still needs a registered component.
-  if (typeof window.Cp?.booting === 'function') {
+  if (!window.__smartTableRawHtmlRegistered && typeof window.Cp?.booting === 'function') {
+    window.__smartTableRawHtmlRegistered = true;
     window.Cp.booting((app) => {
       app.$components.register('smart-table:raw-html', {
         props: {
@@ -32,6 +36,117 @@
   // the real runtime, not just the class's existence.
   function isCraftTableUi(tableOrRoot) {
     return !!tableOrRoot?.closest?.('craft-table-ui') || tableOrRoot?.tagName === 'CRAFT-TABLE-UI';
+  }
+
+  function craftTableUiEl(from) {
+    return from?.closest?.('craft-table-ui') || (from?.tagName === 'CRAFT-TABLE-UI' ? from : null);
+  }
+
+  function nameToPath(name) {
+    return String(name || '')
+      .replaceAll(']', '')
+      .split('[')
+      .filter(Boolean);
+  }
+
+  function findUiRendererApi(vnode, depth = 0) {
+    if (!vnode || depth > 12) {
+      return null;
+    }
+    const component = vnode.component;
+    if (component?.exposed?.currentValues && component?.exposed?.setValue) {
+      return component.exposed;
+    }
+    if (component?.subTree) {
+      const nested = findUiRendererApi(component.subTree, depth + 1);
+      if (nested) {
+        return nested;
+      }
+    }
+    const children = vnode.children;
+    if (Array.isArray(children)) {
+      for (const child of children) {
+        const nested = findUiRendererApi(child, depth + 1);
+        if (nested) {
+          return nested;
+        }
+      }
+    } else if (children?.component) {
+      return findUiRendererApi(children, depth + 1);
+    }
+    return null;
+  }
+
+  function uiApiFor(from) {
+    const root = craftTableUiEl(from);
+    return root ? findUiRendererApi(root._vnode) : null;
+  }
+
+  function tableValuePath(root) {
+    return nameToPath(root.getAttribute('name'));
+  }
+
+  function readTableValue(api, path) {
+    const result = api.readValue(path);
+    return result && typeof result === 'object' && 'value' in result ? structuredClone(result.value) : structuredClone(result);
+  }
+
+  function nextKeyedRowId(tableValue) {
+    let max = 0;
+    for (const key of Object.keys(tableValue || {})) {
+      const match = /^new(\d+)$/.exec(key);
+      if (match) {
+        max = Math.max(max, Number(match[1]));
+      }
+    }
+    return `new${max + 1}`;
+  }
+
+  function emptyRowFrom(sample) {
+    const row = {};
+    for (const [key, value] of Object.entries(sample || {})) {
+      if (key === '_isHeader' || key === 'isHeader') {
+        row[key] = typeof value === 'boolean' ? false : '';
+      } else if (key === '_rowClass' || key === 'rowClass') {
+        row[key] = '';
+      } else if (Array.isArray(value)) {
+        row[key] = [];
+      } else if (typeof value === 'boolean') {
+        row[key] = false;
+      } else {
+        row[key] = '';
+      }
+    }
+    return row;
+  }
+
+  function rowKeyForTr(tr, tableValue) {
+    const named = tr.querySelector('input[name], textarea[name], select[name]');
+    if (named?.name) {
+      const parts = nameToPath(named.name);
+      // fields[handle][rowKey][col] → rowKey is at path index length-2 when col present
+      if (parts.length >= 2) {
+        const maybeKey = parts[parts.length - 2];
+        if (tableValue && Object.prototype.hasOwnProperty.call(tableValue, maybeKey)) {
+          return maybeKey;
+        }
+        // hidden-only row: fields[handle][rowKey][_rowClass]
+        if (parts.length >= 3) {
+          const key = parts[parts.length - 2];
+          if (tableValue && Object.prototype.hasOwnProperty.call(tableValue, key)) {
+            return key;
+          }
+        }
+      }
+    }
+    // Fall back to positional match against current tbody order.
+    const rows = dataRows(tr.closest('table'));
+    const index = rows.indexOf(tr);
+    return Object.keys(tableValue || {})[index] ?? null;
+  }
+
+  function isActionCell(td) {
+    return !!td && (td.classList.contains('action') || td.classList.contains('row-actions'));
   }
 
   function readJsonScript(root, selector, fallback) {
@@ -206,38 +321,48 @@
       });
   }
 
-  document.addEventListener('click', (event) => {
-    const td = event.target.closest('.richtext-cell');
-    if (!td || td.classList.contains('smarttable-active')) {
-      return;
-    }
-    if (td.querySelector('textarea')?.disabled) {
-      return;
-    }
-    activate(td);
-  });
+  if (!listenersBound) {
+    document.addEventListener('click', (event) => {
+      const td = event.target.closest('.richtext-cell');
+      if (!td || td.classList.contains('smarttable-active')) {
+        return;
+      }
+      if (td.querySelector('textarea')?.disabled) {
+        return;
+      }
+      activate(td);
+    });
+
+    document.addEventListener(
+      'submit',
+      () => {
+        if (active) {
+          closeEditor(active);
+        }
+      },
+      true
+    );
+  }
 
   document.querySelectorAll('.richtext-cell').forEach(syncRichTextDisplay);
 
-  document.addEventListener(
-    'submit',
-    () => {
-      if (active) {
-        closeEditor(active);
-      }
-    },
-    true
-  );
-
   function dataRows(table) {
-    return Array.from(table.querySelectorAll(':scope > tbody > tr[data-id]'));
+    return Array.from(
+      table.querySelectorAll(':scope > tbody > tr[data-id], :scope > tbody > tr[data-row-id]')
+    );
   }
 
   function navigableCells(tr) {
-    return Array.from(tr.children).filter((td) => td.tagName === 'TD' && !td.classList.contains('action'));
+    return Array.from(tr.children).filter(
+      (td) => td.tagName === 'TD' && !td.hidden && !isActionCell(td)
+    );
   }
 
   function focusableControl(td) {
+    const ckEditable = td.querySelector('.ck-editor__editable[contenteditable="true"]');
+    if (ckEditable) {
+      return ckEditable;
+    }
     const candidates = td.querySelectorAll('textarea:not([hidden]), input:not([type=hidden]), select, button');
     for (const candidate of candidates) {
       if (!candidate.disabled) {
@@ -386,48 +511,50 @@
     moveFocus(table, td, 1, 0, false);
   }
 
-  document.addEventListener('keydown', (event) => {
-    const table = event.target.closest('.smarttable-scroll table.editable');
-    if (!table) {
-      return;
-    }
-    const td = event.target.closest('td');
-    if (!td || td.classList.contains('action') || !td.closest('tr[data-id]')) {
-      return;
-    }
-
-    if (event.key === 'Escape') {
-      handleEscape(td);
-      return;
-    }
-
-    const arrowDeltas = {
-      ArrowUp: [-1, 0],
-      ArrowDown: [1, 0],
-      ArrowLeft: [0, -1],
-      ArrowRight: [0, 1],
-    };
-    if (event.key in arrowDeltas) {
-      if (!arrowTakeover(event.target, event.key)) {
+  if (!listenersBound) {
+    document.addEventListener('keydown', (event) => {
+      const table = event.target.closest('.smarttable-scroll table.editable');
+      if (!table) {
         return;
       }
-      event.preventDefault();
-      const [rowDelta, colDelta] = arrowDeltas[event.key];
-      moveFocus(table, td, rowDelta, colDelta, false);
-      return;
-    }
-
-    if (event.key === 'Tab') {
-      if (moveFocus(table, td, 0, event.shiftKey ? -1 : 1, true)) {
-        event.preventDefault();
+      const td = event.target.closest('td');
+      if (!td || isActionCell(td) || !td.closest('tr[data-id], tr[data-row-id]')) {
+        return;
       }
-      return;
-    }
 
-    if (event.key === 'Enter') {
-      handleEnter(event, td, table);
-    }
-  });
+      if (event.key === 'Escape') {
+        handleEscape(td);
+        return;
+      }
+
+      const arrowDeltas = {
+        ArrowUp: [-1, 0],
+        ArrowDown: [1, 0],
+        ArrowLeft: [0, -1],
+        ArrowRight: [0, 1],
+      };
+      if (event.key in arrowDeltas) {
+        if (!arrowTakeover(event.target, event.key)) {
+          return;
+        }
+        event.preventDefault();
+        const [rowDelta, colDelta] = arrowDeltas[event.key];
+        moveFocus(table, td, rowDelta, colDelta, false);
+        return;
+      }
+
+      if (event.key === 'Tab') {
+        if (moveFocus(table, td, 0, event.shiftKey ? -1 : 1, true)) {
+          event.preventDefault();
+        }
+        return;
+      }
+
+      if (event.key === 'Enter') {
+        handleEnter(event, td, table);
+      }
+    });
+  }
 
   function scanRelationsColumns(table) {
     const relations = [];
@@ -673,10 +800,134 @@
     });
   }
 
-  document.querySelectorAll('.smarttable-scroll table.editable').forEach((table) => {
-    if (isCraftTableUi(table)) {
+  function duplicateRowCraftTableUi(root, table, sourceTr) {
+    const api = uiApiFor(root);
+    const path = tableValuePath(root);
+    if (!api || !path.length) {
       return;
     }
+    const tableValue = readTableValue(api, path) || {};
+    const sourceKey = rowKeyForTr(sourceTr, tableValue);
+    if (!sourceKey || !tableValue[sourceKey]) {
+      return;
+    }
+
+    const maxRows = (() => {
+      try {
+        let found = null;
+        const walk = (node) => {
+          if (!node || found !== null) {
+            return;
+          }
+          if (node.props && 'maxRows' in node.props && node.props.columns) {
+            found = node.props.maxRows;
+            return;
+          }
+          if (Array.isArray(node)) {
+            node.forEach(walk);
+            return;
+          }
+          if (typeof node === 'object') {
+            Object.values(node).forEach(walk);
+          }
+        };
+        walk(JSON.parse(root.dataset.payload || '{}'));
+        return found;
+      } catch (e) {
+        return null;
+      }
+    })();
+    if (maxRows && Object.keys(tableValue).length >= maxRows) {
+      return;
+    }
+
+    const newKey = nextKeyedRowId(tableValue);
+    const clone = structuredClone(tableValue[sourceKey]);
+    const rebuilt = {};
+    for (const key of Object.keys(tableValue)) {
+      rebuilt[key] = tableValue[key];
+      if (key === sourceKey) {
+        rebuilt[newKey] = clone;
+      }
+    }
+    api.setValue(path, rebuilt);
+  }
+
+  function addDuplicateRowButtonCraftTableUi(root, table, tr) {
+    const actions = tr.querySelector('td.row-actions .flex, td.row-actions');
+    if (!actions || tr.querySelector('[data-smarttable-duplicate]')) {
+      return;
+    }
+    const button = document.createElement('craft-button');
+    button.setAttribute('type', 'button');
+    button.setAttribute('icon', 'duplicate');
+    button.setAttribute('variant', 'plain');
+    button.setAttribute('size', 'small');
+    button.setAttribute('aria-label', Craft.t('smart-table', 'Duplicate row'));
+    button.setAttribute('data-smarttable-duplicate', '1');
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      duplicateRowCraftTableUi(root, table, tr);
+    });
+    const deleteBtn = actions.querySelector('craft-button[icon="trash"], craft-button[aria-label*="Delete"]');
+    if (deleteBtn) {
+      deleteBtn.before(button);
+    } else {
+      actions.appendChild(button);
+    }
+  }
+
+  function initCraftTableUiValueGrid(root) {
+    if (root.dataset.smarttableUiBound) {
+      return;
+    }
+
+    const table = root.querySelector('table.editable') || root.querySelector('table');
+    if (!table) {
+      return;
+    }
+    root.dataset.smarttableUiBound = '1';
+
+    const syncRows = () => {
+      dataRows(table).forEach((tr) => {
+        addDuplicateRowButtonCraftTableUi(root, table, tr);
+        // Header styling still uses the hidden _isHeader column value when present.
+        const headerInput = tr.querySelector('[data-column="_isHeader"] input, input[name*="[_isHeader]"]');
+        if (headerInput) {
+          tr.classList.toggle('smarttable-header-row', headerInput.value === '1' || headerInput.value === 'true');
+        }
+      });
+    };
+
+    const start = () => {
+      syncRows();
+      const tbody = table.querySelector(':scope > tbody');
+      if (tbody) {
+        new MutationObserver(syncRows).observe(tbody, {childList: true, subtree: true});
+      }
+    };
+
+    if (typeof root.ready?.then === 'function') {
+      root.ready.then(start);
+    } else {
+      start();
+    }
+  }
+
+  function bindValueGrids() {
+    document.querySelectorAll('.smarttable-scroll craft-table-ui').forEach(initCraftTableUiValueGrid);
+
+    document.querySelectorAll('.smarttable-scroll table.editable').forEach((table) => {
+      if (isCraftTableUi(table) || table.dataset.smarttableLegacyBound) {
+        return;
+      }
+      table.dataset.smarttableLegacyBound = '1';
+      bindLegacyEditableTable(table);
+    });
+  }
+
+  function bindLegacyEditableTable(table) {
     const relationsColumns = scanRelationsColumns(table);
 
     const refreshRows = (rows) => {
@@ -709,7 +960,148 @@
         }
       }
     );
-  });
+  }
+
+  function bindImports() {
+    document.querySelectorAll('[data-smarttable-import]').forEach((control) => {
+      // Import always POSTs then reloads — no EditableTable row rebuild. Works
+      // the same on craft-table-ui; only bind the file input once per control.
+      if (control.dataset.smarttableImportBound) {
+        return;
+      }
+      const input = control.querySelector('input[type="file"]');
+      const errorEl = control.querySelector('[data-smarttable-import-error]');
+      if (!input || !errorEl) {
+        return;
+      }
+      control.dataset.smarttableImportBound = '1';
+
+      const showError = (message) => {
+        errorEl.textContent = message;
+        errorEl.hidden = !message;
+      };
+
+      const fail = (payload) => {
+        showError((payload && payload.error) || Craft.t('app', 'A server error occurred.'));
+        input.value = '';
+      };
+
+      input.addEventListener('change', () => {
+        const file = input.files && input.files[0];
+        if (!file) {
+          return;
+        }
+        showError('');
+
+        const formData = new FormData();
+        formData.append('elementId', control.dataset.elementId);
+        formData.append('fieldHandle', control.dataset.fieldHandle);
+        formData.append('file', file);
+
+        Craft.sendActionRequest('POST', 'smart-table/default/import', {data: formData})
+          .then((response) => {
+            if (response.data && response.data.success) {
+              window.location.reload();
+              return;
+            }
+            fail(response.data);
+          })
+          .catch((error) => {
+            fail(error.response && error.response.data);
+          });
+      });
+    });
+  }
+
+  function bindSettingsTables() {
+    document.querySelectorAll('.smarttable-settings table.editable, .smarttable-settings craft-table-ui').forEach((root) => {
+      if (root.dataset.smarttableSettingsBound) {
+        return;
+      }
+
+      const table = root.tagName === 'CRAFT-TABLE-UI' ? root.querySelector('table') : root;
+      if (!table) {
+        return;
+      }
+      root.dataset.smarttableSettingsBound = '1';
+
+      // Craft 6 Vue table: unhide conditional columns (CSS shows their content;
+      // a mistaken collapse from older JS may still have left th[hidden]).
+      if (isCraftTableUi(root) || isCraftTableUi(table)) {
+        table.querySelectorAll('th.smarttable-conditional-cell, td.smarttable-conditional-cell').forEach((cell) => {
+          cell.hidden = false;
+          cell.style.removeProperty('display');
+        });
+        return;
+      }
+
+      const wrapper = table.closest('.smarttable-settings');
+      const indices = scanSettingsColumns(table);
+      if (indices.optionsIndex === null && indices.sourceIndex === null) {
+        return;
+      }
+      const sourcesPayload = readSourcesPayload(table);
+      const refreshRow = (tr) => updateSettingsRowVisibility(tr, indices, sourcesPayload);
+      const refreshAll = () => {
+        dataRows(table).forEach(refreshRow);
+        updateColumnCollapse(table, indices, sourcesPayload);
+        refreshOverflowState(table, wrapper);
+      };
+
+      refreshAll();
+
+      table.addEventListener('change', (event) => {
+        if (indices.typeIndex === null) {
+          return;
+        }
+        const tr = event.target.closest('tr[data-id], tr[data-row-id]');
+        const typeCell = tr ? tr.children[indices.typeIndex] : null;
+        if (!typeCell || !typeCell.contains(event.target)) {
+          return;
+        }
+
+        refreshRow(tr);
+        if (indices.sourceIndex !== null) {
+          const typeKey = event.target.value;
+          if (isRelationsType(sourcesPayload, typeKey)) {
+            const sourceTd = tr.children[indices.sourceIndex];
+            if (sourceTd) {
+              sourceTd.innerHTML = buildSourceChecklistHtml(tr.dataset.id || tr.dataset.rowId, typeKey, sourcesPayload);
+            }
+          }
+        }
+        updateColumnCollapse(table, indices, sourcesPayload);
+        refreshOverflowState(table, wrapper);
+      });
+
+      const tbody = table.querySelector(':scope > tbody');
+      if (tbody) {
+        new MutationObserver(refreshAll).observe(tbody, {childList: true});
+      }
+    });
+  }
+
+  function bindAllSmartTableDom() {
+    bindValueGrids();
+    bindImports();
+    bindSettingsTables();
+  }
+
+  bindAllSmartTableDom();
+  if (!window.__smartTableDomObserver) {
+    let scheduled = false;
+    window.__smartTableDomObserver = new MutationObserver(() => {
+      if (scheduled) {
+        return;
+      }
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        bindAllSmartTableDom();
+      });
+    });
+    window.__smartTableDomObserver.observe(document.documentElement, {childList: true, subtree: true});
+  }
 
   function isTruthyPasteValue(value) {
     const normalized = value.trim().toLowerCase();
@@ -816,71 +1208,183 @@
     }
   }
 
-  document.addEventListener(
-    'paste',
-    (event) => {
-      const td = event.target.closest('.smarttable-scroll table.editable td');
-      if (!td) {
-        return;
-      }
-      const tr = td.closest('tr[data-id]');
-      const table = td.closest('table.editable');
-      if (!tr || !table) {
-        return;
-      }
-      const text = event.clipboardData?.getData('text/plain');
-      if (!text || !/[\t\r\n]/.test(text)) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      pasteBlock(table, tr, td, text);
-    },
-    true
-  );
+  function parsePasteLines(text) {
+    const lines = text.replace(/\r\n?/g, '\n').split('\n');
+    if (lines.length > 1 && lines[lines.length - 1] === '') {
+      lines.pop();
+    }
+    return lines;
+  }
 
-  document.querySelectorAll('[data-smarttable-import]').forEach((control) => {
-    const input = control.querySelector('input[type="file"]');
-    const errorEl = control.querySelector('[data-smarttable-import-error]');
-    if (!input || !errorEl) {
-      return;
+  function pasteValueForColumn(rawValue, sampleValue, {richText = false} = {}) {
+    if (typeof sampleValue === 'boolean') {
+      return isTruthyPasteValue(rawValue);
+    }
+    if (Array.isArray(sampleValue)) {
+      return sampleValue;
+    }
+    if (richText) {
+      const trimmed = rawValue.trim();
+      if (!trimmed) {
+        return '';
+      }
+      return /<[a-z][\s\S]*>/i.test(trimmed) ? trimmed : `<p>${Craft.escapeHtml(trimmed)}</p>`;
+    }
+    return rawValue;
+  }
+
+  function pasteBlockCraftTableUi(root, table, originTr, originTd, text) {
+    const api = uiApiFor(root);
+    const path = tableValuePath(root);
+    if (!api || !path.length) {
+      return false;
     }
 
-    const showError = (message) => {
-      errorEl.textContent = message;
-      errorEl.hidden = !message;
-    };
+    const cells = navigableCells(originTr);
+    const originColIndex = cells.indexOf(originTd);
+    if (originColIndex === -1) {
+      return false;
+    }
 
-    const fail = (payload) => {
-      showError((payload && payload.error) || Craft.t('app', 'A server error occurred.'));
-      input.value = '';
-    };
+    const relationIndexes = new Set(scanRelationsColumns(table).map((column) => column.index));
+    const tableValue = readTableValue(api, path) || {};
+    const rowKeys = Object.keys(tableValue);
+    const originRowKey = rowKeyForTr(originTr, tableValue);
+    let originRowIndex = rowKeys.indexOf(originRowKey);
+    if (originRowIndex === -1) {
+      originRowIndex = dataRows(table).indexOf(originTr);
+    }
+    if (originRowIndex === -1) {
+      return false;
+    }
 
-    input.addEventListener('change', () => {
-      const file = input.files && input.files[0];
-      if (!file) {
-        return;
+    const sampleRow = tableValue[rowKeys[originRowIndex]] || tableValue[rowKeys[0]] || {};
+    const lines = parsePasteLines(text);
+    const next = {};
+    rowKeys.forEach((key) => {
+      next[key] = structuredClone(tableValue[key]);
+    });
+    const orderedKeys = Object.keys(next);
+
+    for (let rowOffset = 0; rowOffset < lines.length; rowOffset++) {
+      const targetIndex = originRowIndex + rowOffset;
+      while (orderedKeys.length <= targetIndex) {
+        const newKey = nextKeyedRowId(next);
+        orderedKeys.push(newKey);
+        next[newKey] = emptyRowFrom(sampleRow);
       }
-      showError('');
+      const rowKey = orderedKeys[targetIndex];
+      const row = next[rowKey];
+      const targetTr =
+        dataRows(table)[targetIndex] ||
+        (rowOffset === 0 ? originTr : null);
+      lines[rowOffset].split('\t').forEach((value, colOffset) => {
+        const cell = cells[originColIndex + colOffset];
+        if (!cell) {
+          return;
+        }
+        const columnKey = cell.getAttribute('data-column');
+        const absoluteIndex = Array.from(originTr.children).indexOf(cell);
+        if (!columnKey || relationIndexes.has(absoluteIndex)) {
+          return;
+        }
+        const richText = !!(
+          cell.querySelector('.ck-editor, .ck-editor__editable') ||
+          (targetTr &&
+            targetTr.children[absoluteIndex]?.querySelector?.('.ck-editor, .ck-editor__editable')) ||
+          originTd === cell
+        );
+        row[columnKey] = pasteValueForColumn(value, row[columnKey] ?? sampleRow[columnKey], {richText});
+      });
+    }
 
-      const formData = new FormData();
-      formData.append('elementId', control.dataset.elementId);
-      formData.append('fieldHandle', control.dataset.fieldHandle);
-      formData.append('file', file);
+    const rebuilt = {};
+    orderedKeys.forEach((key) => {
+      rebuilt[key] = next[key];
+    });
+    api.setValue(path, rebuilt);
+    return true;
+  }
 
-      Craft.sendActionRequest('POST', 'smart-table/default/import', {data: formData})
-        .then((response) => {
-          if (response.data && response.data.success) {
-            window.location.reload();
+  if (!listenersBound) {
+    document.addEventListener(
+      'paste',
+      (event) => {
+        const td = event.target.closest('.smarttable-scroll table.editable td');
+        if (!td || isActionCell(td)) {
+          return;
+        }
+        const tr = td.closest('tr[data-id], tr[data-row-id]');
+        const table = td.closest('table.editable');
+        if (!tr || !table) {
+          return;
+        }
+        const text = event.clipboardData?.getData('text/plain');
+        if (!text || !/[\t\r\n]/.test(text)) {
+          return;
+        }
+
+        const root = craftTableUiEl(table);
+        if (root) {
+          // Native TableControl already pastes into singleline/number/select/etc.
+          // Take over when the origin cell is rich text (or otherwise outside that
+          // allowlist) so multi-row paste still grows the table and fills CKEditor.
+          const columnKey = td.getAttribute('data-column');
+          const nativeTypes = new Set([
+            'singleline',
+            'heading',
+            'multiline',
+            'number',
+            'email',
+            'url',
+            'checkbox',
+            'lightswitch',
+            'select',
+          ]);
+          const payloadType = (() => {
+            try {
+              const payload = JSON.parse(root.dataset.payload || '{}');
+              let found = null;
+              const walk = (node) => {
+                if (!node || found) {
+                  return;
+                }
+                if (node.props?.columns?.[columnKey]?.type) {
+                  found = node.props.columns[columnKey].type;
+                  return;
+                }
+                if (Array.isArray(node)) {
+                  node.forEach(walk);
+                  return;
+                }
+                if (typeof node === 'object') {
+                  Object.values(node).forEach(walk);
+                }
+              };
+              walk(payload);
+              return found;
+            } catch (e) {
+              return null;
+            }
+          })();
+          if (payloadType && nativeTypes.has(payloadType)) {
             return;
           }
-          fail(response.data);
-        })
-        .catch((error) => {
-          fail(error.response && error.response.data);
-        });
-    });
-  });
+          if (!pasteBlockCraftTableUi(root, table, tr, td, text)) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+        pasteBlock(table, tr, td, text);
+      },
+      true
+    );
+  }
 
   function columnIndexOf(table, selector) {
     const headers = table.querySelectorAll(':scope > thead th');
@@ -981,64 +1485,4 @@
     );
   }
 
-  document.querySelectorAll('.smarttable-settings table.editable, .smarttable-settings craft-table-ui').forEach((root) => {
-    const table = root.tagName === 'CRAFT-TABLE-UI' ? root.querySelector('table') : root;
-    if (!table) {
-      return;
-    }
-
-    // Craft 6 Vue table: unhide conditional columns (CSS shows their content;
-    // a mistaken collapse from older JS may still have left th[hidden]).
-    if (isCraftTableUi(root) || isCraftTableUi(table)) {
-      table.querySelectorAll('th.smarttable-conditional-cell, td.smarttable-conditional-cell').forEach((cell) => {
-        cell.hidden = false;
-        cell.style.removeProperty('display');
-      });
-      return;
-    }
-
-    const wrapper = table.closest('.smarttable-settings');
-    const indices = scanSettingsColumns(table);
-    if (indices.optionsIndex === null && indices.sourceIndex === null) {
-      return;
-    }
-    const sourcesPayload = readSourcesPayload(table);
-    const refreshRow = (tr) => updateSettingsRowVisibility(tr, indices, sourcesPayload);
-    const refreshAll = () => {
-      dataRows(table).forEach(refreshRow);
-      updateColumnCollapse(table, indices, sourcesPayload);
-      refreshOverflowState(table, wrapper);
-    };
-
-    refreshAll();
-
-    table.addEventListener('change', (event) => {
-      if (indices.typeIndex === null) {
-        return;
-      }
-      const tr = event.target.closest('tr[data-id]');
-      const typeCell = tr ? tr.children[indices.typeIndex] : null;
-      if (!typeCell || !typeCell.contains(event.target)) {
-        return;
-      }
-
-      refreshRow(tr);
-      if (indices.sourceIndex !== null) {
-        const typeKey = event.target.value;
-        if (isRelationsType(sourcesPayload, typeKey)) {
-          const sourceTd = tr.children[indices.sourceIndex];
-          if (sourceTd) {
-            sourceTd.innerHTML = buildSourceChecklistHtml(tr.dataset.id, typeKey, sourcesPayload);
-          }
-        }
-      }
-      updateColumnCollapse(table, indices, sourcesPayload);
-      refreshOverflowState(table, wrapper);
-    });
-
-    const tbody = table.querySelector(':scope > tbody');
-    if (tbody) {
-      new MutationObserver(refreshAll).observe(tbody, {childList: true});
-    }
-  });
 })();
