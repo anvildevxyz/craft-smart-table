@@ -49,4 +49,8 @@ return [
     '“{heading}” is required.' => '„{heading}“ ist erforderlich.',
     '“{title}” isn’t allowed in the “{heading}” column.' => '„{title}“ ist in der Spalte „{heading}“ nicht erlaubt.',
     '{handle} (missing)' => '{handle} (fehlt)',
+    'Entries' => 'Einträge',
+    'Assets' => 'Assets',
+    'Categories' => 'Kategorien',
+    'Users' => 'Benutzer',
 ];
