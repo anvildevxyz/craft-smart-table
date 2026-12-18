@@ -1,3 +1,6 @@
+includes:
+    - phpstan-baseline.neon
+
 parameters:
     level: 8
     paths:
@@ -5,17 +8,31 @@ parameters:
     excludePaths:
         - src/web/*
         - src/compat/*
-    bootstrapFiles:
-        - vendor/autoload.php
-        - vendor/craftcms/cms/bootstrap/console.php
-        - src/compat/InputSchemaFieldInterface.php
     tmpDir: .phpstan
     treatPhpDocTypesAsCertain: false
+    # Craft 6: the craftcms/phpstan config names Craft 5 paths, so the
+    # adapter paths are set here.
+    bootstrapFiles:
+        - vendor/autoload.php
+        - stubs/phpstan-bootstrap.php
+        - src/compat/InputSchemaFieldInterface.php
+    scanFiles:
+        - vendor/craftcms/yii2-adapter/legacy/Craft.php
+        - vendor/yiisoft/yii2/Yii.php
+        - vendor/twig/twig/src/Extension/CoreExtension.php
+    stubFiles:
+        - vendor/craftcms/phpstan/stubs/BaseYii.stub
+        - vendor/craftcms/phpstan/stubs/console/Application.stub
+        - vendor/craftcms/phpstan/stubs/web/Application.stub
+    earlyTerminatingMethodCalls:
+        Craft:
+            - dd
+        yii\base\Application:
+            - end
+        yii\base\ErrorHandler:
+            - convertExceptionToError
     # Rules for stricter code
     checkFunctionNameCase: true
     reportMagicMethods: true
     reportMagicProperties: true
     checkExplicitMixed: true
-
-includes:
-    - vendor/craftcms/phpstan/phpstan.neon

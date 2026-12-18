@@ -1,8 +1,8 @@
 {
     "name": "anvildevxyz/craft-smart-table",
-    "description": "A compact table field with inline rich text and relation cells.",
+    "description": "A compact table field for Craft CMS 6 with inline rich text and relation cells.",
     "type": "craft-plugin",
-    "version": "1.1.0",
+    "version": "2.0.0-beta.1",
     "keywords": [
         "craft",
         "cms",
@@ -26,16 +26,16 @@
         "source": "https://github.com/anvildevxyz/craft-smart-table"
     },
     "require": {
-        "php": "^8.2",
-        "craftcms/cms": "^5.10.0 || ^6.0",
-        "craftcms/ckeditor": "^5.7 || ^6.0"
+        "php": "^8.5",
+        "craftcms/cms": "^6.0.0-beta.1",
+        "craftcms/yii2-adapter": "^6.0.0-beta.1",
+        "craftcms/ckeditor": "^6.0.0-beta.1"
     },
     "require-dev": {
         "craftcms/ecs": "dev-main",
         "craftcms/phpstan": "dev-main",
-        "craftcms/rector": "dev-main",
-        "phpstan/phpstan": "^1.10.0",
-        "phpunit/phpunit": "^10.5",
+        "phpstan/phpstan": "^2.0",
+        "phpunit/phpunit": "^12.0",
         "codeception/codeception": "^5.2",
         "codeception/module-asserts": "^3.0",
         "codeception/module-yii2": "^1.1",
@@ -55,7 +55,6 @@
         "check-cs": "ecs check --ansi",
         "fix-cs": "ecs check --ansi --fix",
         "phpstan": "phpstan analyse --memory-limit=256M",
-        "rector": "rector process --ansi",
         "test": "phpunit",
         "test:integration": "codecept run integration",
         "check": [
@@ -79,7 +78,9 @@
             "craftcms/plugin-installer": true
         },
         "platform": {
-            "php": "8.2"
+            "php": "8.5"
         }
-    }
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
 }

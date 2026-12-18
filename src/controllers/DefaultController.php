@@ -95,7 +95,7 @@ class DefaultController extends Controller
         $format = $this->request->getQueryParam('format', 'csv');
 
         /** @var \craft\base\ElementInterface|null $element */
-        $element = Craft::$app->getElements()->getElementById($elementId); // @phpstan-ignore-line
+        $element = Craft::$app->getElements()->getElementById($elementId);
         if ($element === null) {
             throw new NotFoundHttpException('Element not found.');
         }
@@ -150,7 +150,7 @@ class DefaultController extends Controller
         $fieldHandle = $this->requireStringBodyParam('fieldHandle');
 
         /** @var \craft\base\ElementInterface|null $element */
-        $element = Craft::$app->getElements()->getElementById($elementId); // @phpstan-ignore-line
+        $element = Craft::$app->getElements()->getElementById($elementId);
         if ($element === null) {
             throw new NotFoundHttpException('Element not found.');
         }

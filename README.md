@@ -1,12 +1,14 @@
 # Smart Table
 
-A Craft CMS 5 field type for a real editable table. A cell can hold rich text or a relation, edited inline in a compact grid — not in a slideout, and not in a plain textarea.
+A Craft CMS 6 field type for a real editable table. A cell can hold rich text or a relation, edited inline in a compact grid — not in a slideout, and not in a plain textarea.
 
 ## Requirements
 
-- Craft CMS 5.10 or later
-- PHP 8.2 or later
-- `craftcms/ckeditor` ^5.7 (already a Craft 5 dependency; Smart Table reuses its editor rather than bundling its own)
+- Craft CMS 6.0.0-beta.1 or later, with `craftcms/yii2-adapter`
+- PHP 8.5 or later
+- `craftcms/ckeditor` 6.0.0-beta.1 or later (Smart Table reuses its editor rather than bundling its own)
+
+Smart Table 2.x supports Craft 6 only. For Craft 5, use Smart Table 1.x.
 
 ## Installation
 
@@ -285,10 +287,10 @@ Copyright © anvildev. All rights reserved.
 
 ```bash
 composer test               # 57 unit tests, no Craft app — runs anywhere
-composer test:integration    # 50 integration tests — needs a MySQL or Postgres database
+composer test:integration    # 50 integration tests, needs a MySQL or Postgres database (not on Craft 6 yet, see below)
 ```
 
-`composer.json` pins Composer’s platform to PHP 8.2, so installing on a newer host PHP still produces a vendor tree a DDEV 8.3 container can run:
+`composer.json` pins Composer’s platform to PHP 8.5, the version Craft 6 requires:
 
 ```bash
 ddev exec --dir=/var/www/html/plugins/craft-smart-tabel composer test
@@ -296,7 +298,7 @@ ddev exec --dir=/var/www/html/plugins/craft-smart-tabel composer check-cs
 ddev exec --dir=/var/www/html/plugins/craft-smart-tabel composer phpstan
 ```
 
-The integration suite boots its own throwaway Craft application against whatever `tests/.env` points at. It does not use this project’s DDEV database. A throwaway MySQL container matches the default `.env`:
+The integration suite does not run on Craft 6 yet: the test bootstrap in `craftcms/yii2-adapter` (`craft\test\TestSetup`) cannot boot a Craft 6 application from a vendored install. CI runs ECS, PHPStan, and the unit tests only. The suite itself stays in the repo: it boots its own throwaway Craft application against whatever `tests/.env` points at. It does not use this project’s DDEV database. A throwaway MySQL container matches the default `.env`:
 
 ```bash
 docker run --rm -d --name smart-table-test-db \

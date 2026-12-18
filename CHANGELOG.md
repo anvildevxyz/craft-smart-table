@@ -1,5 +1,23 @@
 # Release Notes for Smart Table
 
+## 2.0.0-beta.1 - 2026-12-18
+
+> [!IMPORTANT]
+> Smart Table 2.x supports Craft CMS 6 only. It requires Craft 6.0.0-beta.1 or later, `craftcms/yii2-adapter`, `craftcms/ckeditor` 6.0.0-beta.1 or later, and PHP 8.5. For Craft 5, stay on Smart Table 1.x.
+
+### Changed
+- Smart Table now requires Craft CMS 6 and PHP 8.5.
+- The CP grid uses Craft 6's native table control. Rich text cells use Craft 6's CKEditor control, and relation cells use Craft 6's element select.
+
+### Fixed
+- Saving an entry in the Craft 6 CP no longer clears the rich text cells.
+- Row validation (Min Rows, Max Rows, and required columns) runs on Craft 6 element saves, so the same errors show as on Craft 5.
+- Field settings validation (reserved and duplicate column handles, Min Rows greater than Max Rows) runs on Craft 6.
+- Duplicate row on Craft 6 puts the copy directly below its source row, and no longer drops the last row. Its button icon is visible again.
+- Rows can be marked as header rows on Craft 6, with a Header row button on each row.
+- CSV export and import no longer log a PHP 8.4+ deprecation for `fputcsv()` and `fgetcsv()`. The CSV format is the same.
+- The German, French, Spanish, and Italian translations include the relation source group labels.
+
 ## 1.1.0 - 2026-11-08
 
 ### Added
