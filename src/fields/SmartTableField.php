@@ -836,15 +836,73 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
 
     public function validateRows(ElementInterface $element): void
     {
-        $handle = $this->handle();
-        $rows = $element->getFieldValue($handle);
+        foreach ($this->rowErrors($element) as $error) {
+            $element->addError($this->handle(), $error);
+        }
+    }
+
+    /**
+     * Craft 6 validates custom fields with the Laravel rules from this method.
+     * The yii2-adapter runs getElementValidationRules() only for elements that
+     * are Yii models, so a native Craft 6 entry never reached validateRows().
+     * Craft 5 never calls this method.
+     *
+     * Like the Craft 5 rule, the check runs only in the default and live
+     * scenarios, and not for an empty value.
+     *
+     * @return array<int, mixed>
+     */
+    public function getElementRules(ElementInterface $element): array
+    {
+        if ($element instanceof \yii\base\Model && method_exists(parent::class, 'getElementRules')) {
+            return parent::getElementRules($element);
+        }
+
+        return [
+            function(string $attribute, mixed $value, \Closure $fail) use ($element): void {
+                if (!in_array(self::elementScenario($element), ['default', 'live'], true)) {
+                    return;
+                }
+                if ($this->isValueEmpty($element->getFieldValue($this->handle()), $element)) {
+                    return;
+                }
+                foreach ($this->rowErrors($element) as $error) {
+                    $fail($error);
+                }
+            },
+        ];
+    }
+
+    /**
+     * The validation scenario of a Craft 6 element, or null when it has none.
+     */
+    private static function elementScenario(ElementInterface $element): ?string
+    {
+        $ruleset = $element->ruleset ?? null;
+        if (!is_object($ruleset) || !method_exists($ruleset, 'getScenario')) {
+            return null;
+        }
+        $scenario = $ruleset->getScenario();
+
+        return is_string($scenario) ? $scenario : null;
+    }
+
+    /**
+     * The row-count, required-cell and relation-source errors of the value.
+     *
+     * @return list<string>
+     */
+    private function rowErrors(ElementInterface $element): array
+    {
+        $rows = $element->getFieldValue($this->handle());
         $rows = is_array($rows) ? $rows : [];
+        $errors = [];
 
         if ($this->minRows && count($rows) < $this->minRows) {
-            $element->addError($handle, Craft::t('smart-table', 'Not enough rows.'));
+            $errors[] = Craft::t('smart-table', 'Not enough rows.');
         }
         if ($this->maxRows && count($rows) > $this->maxRows) {
-            $element->addError($handle, Craft::t('smart-table', 'Too many rows.'));
+            $errors[] = Craft::t('smart-table', 'Too many rows.');
         }
 
         foreach ($rows as $row) {
@@ -855,14 +913,16 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
                 $cell = $row[$colId] ?? null;
 
                 if (!empty($column['required']) && $this->cellIsEmpty($this->columnType($column), $cell)) {
-                    $element->addError($handle, Craft::t('smart-table', '“{heading}” is required.', [
+                    $errors[] = Craft::t('smart-table', '“{heading}” is required.', [
                         'heading' => $this->columnHeading($column),
-                    ]));
+                    ]);
                 }
 
-                $this->validateRelationSource($element, $column, $cell);
+                array_push($errors, ...$this->relationSourceErrors($column, $cell));
             }
         }
+
+        return $errors;
     }
 
     /**
@@ -876,28 +936,32 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
      * ran before validateRows() is ever called) rather than re-querying.
      *
      * @param ColumnConfig $column
+     * @return list<string>
      */
-    private function validateRelationSource(ElementInterface $element, array $column, mixed $cell): void
+    private function relationSourceErrors(array $column, mixed $cell): array
     {
         $elementClass = self::relationElementClass($this->columnType($column));
         if ($elementClass === null || !is_array($cell)) {
-            return;
+            return [];
         }
 
         $sourceIds = self::relationSourceIds($elementClass, $column);
         if ($sourceIds === []) {
-            return;
+            return [];
         }
 
+        $errors = [];
         /** @var array<int, ElementInterface> $cell */
         foreach ($cell as $el) {
             if (array_intersect(self::relationSourceIdsOf($elementClass, $el), $sourceIds) === []) {
-                $element->addError($this->handle(), Craft::t('smart-table', '“{title}” isn’t allowed in the “{heading}” column.', [
+                $errors[] = Craft::t('smart-table', '“{title}” isn’t allowed in the “{heading}” column.', [
                     'title' => (string)$el,
                     'heading' => $this->columnHeading($column),
-                ]));
+                ]);
             }
         }
+
+        return $errors;
     }
 
     /**
@@ -1826,7 +1890,7 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
                         ? ['control' => Choice::make([])
                             ->multiple()
                             ->presentation(ChoicePresentation::Checkboxes)
-                            ->options($this->allRelationSourceChoiceOptions())]
+                            ->options($this->allRelationSourceChoiceOptions()), ]
                         : self::rawHtmlColumnType()),
                     'class' => 'smarttable-conditional-cell',
                 ],
