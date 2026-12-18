@@ -6,6 +6,7 @@ require_once dirname(__DIR__) . '/compat/InputSchemaFieldInterface.php';
 
 use anvildevxyz\smarttable\assetbundles\SmartTableFieldAsset;
 use anvildevxyz\smarttable\gql\SmartTableRowType;
+use anvildevxyz\smarttable\ui\RawHtmlControl;
 use Craft;
 use craft\base\ElementInterface;
 use craft\base\Field;
@@ -35,6 +36,15 @@ use craft\models\CategoryGroup;
 use craft\models\Section;
 use craft\models\UserGroup;
 use craft\models\Volume;
+use CraftCms\Ckeditor\Field as NativeCkeditorField;
+use CraftCms\Ckeditor\Settings as CkeditorSettings;
+use CraftCms\Ckeditor\Support\CkeditorAssets;
+use CraftCms\Ckeditor\Support\CkeditorConfig;
+use CraftCms\Ckeditor\Ui\Controls\CkeditorControl;
+use CraftCms\Cms\Ui\Controls\Choice;
+use CraftCms\Cms\Ui\Controls\Control as UiControl;
+use CraftCms\Cms\Ui\Controls\ElementSelect;
+use CraftCms\Cms\Ui\Enums\ChoicePresentation;
 use DateTime;
 use GraphQL\Type\Definition\InputObjectType;
 use GraphQL\Type\Definition\Type as GqlType;
@@ -685,6 +695,57 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
         return $rules;
     }
 
+    /**
+     * Craft 6 only. defineRules() above (Yii's array-rules convention,
+     * `[['attr'], 'methodOrValidatorName']`) is dead code there — Craft 6's
+     * Field::validate() reads getRules() instead (Laravel's convention,
+     * `'attr' => ['rule1', 'rule2']`), confirmed empirically: neither the
+     * built-in `compare` rule nor the `validateColumns` method-name rule
+     * above ever ran via validate() on a real, fully-booted Craft 6 field
+     * instance — validate() returned true unconditionally regardless of
+     * what defineRules() declared, silently letting invalid settings
+     * (duplicate/reserved column handles, minRows > maxRows) save with no
+     * error at all. This isn't a Craft-wide gap — craft\fields\PlainText's
+     * own getRules()-based validation works correctly — defineRules() is
+     * just the wrong hook to override on Craft 6, not an unsupported
+     * feature.
+     *
+     * validateColumns() itself is unchanged and still the source of truth
+     * for both platforms; this only bridges its *invocation* and its
+     * addError()-based result into Laravel's closure-rule contract, since
+     * addError()/hasErrors() do still work correctly when called directly
+     * on Craft 6 (confirmed) — validate() just never called them for us.
+     * clearErrors() before re-emitting via $fail() avoids double-reporting
+     * each message once from addError() and once from $fail().
+     *
+     * @return array<string, array<int, mixed>>
+     */
+    public function getRules(): array
+    {
+        if (!class_exists(UiControl::class)) {
+            return [];
+        }
+
+        $rules = parent::getRules();
+        $rules['minRows'] = ['nullable', 'integer', 'min:0'];
+        $rules['maxRows'] = ['nullable', 'integer', 'min:0'];
+        $rules['minRows'][] = function(string $attribute, mixed $value, \Closure $fail): void {
+            if ($this->hasMinRows() && $this->hasMaxRows() && $this->minRows > $this->maxRows) {
+                $fail(Craft::t('smart-table', 'Min Rows must be less than or equal to Max Rows.'));
+            }
+        };
+        $rules['columns'] = [function(string $attribute, mixed $value, \Closure $fail): void {
+            $this->validateColumns();
+            $messages = $this->getErrors('columns');
+            $this->clearErrors('columns');
+            foreach ($messages as $message) {
+                $fail($message);
+            }
+        }];
+
+        return $rules;
+    }
+
     public function hasMinRows(): bool
     {
         return (bool)$this->minRows;
@@ -775,15 +836,73 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
 
     public function validateRows(ElementInterface $element): void
     {
-        $handle = $this->handle();
-        $rows = $element->getFieldValue($handle);
+        foreach ($this->rowErrors($element) as $error) {
+            $element->addError($this->handle(), $error);
+        }
+    }
+
+    /**
+     * Craft 6 validates custom fields with the Laravel rules from this method.
+     * The yii2-adapter runs getElementValidationRules() only for elements that
+     * are Yii models, so a native Craft 6 entry never reached validateRows().
+     * Craft 5 never calls this method.
+     *
+     * Like the Craft 5 rule, the check runs only in the default and live
+     * scenarios, and not for an empty value.
+     *
+     * @return array<int, mixed>
+     */
+    public function getElementRules(ElementInterface $element): array
+    {
+        if ($element instanceof \yii\base\Model && method_exists(parent::class, 'getElementRules')) {
+            return parent::getElementRules($element);
+        }
+
+        return [
+            function(string $attribute, mixed $value, \Closure $fail) use ($element): void {
+                if (!in_array(self::elementScenario($element), ['default', 'live'], true)) {
+                    return;
+                }
+                if ($this->isValueEmpty($element->getFieldValue($this->handle()), $element)) {
+                    return;
+                }
+                foreach ($this->rowErrors($element) as $error) {
+                    $fail($error);
+                }
+            },
+        ];
+    }
+
+    /**
+     * The validation scenario of a Craft 6 element, or null when it has none.
+     */
+    private static function elementScenario(ElementInterface $element): ?string
+    {
+        $ruleset = $element->ruleset ?? null;
+        if (!is_object($ruleset) || !method_exists($ruleset, 'getScenario')) {
+            return null;
+        }
+        $scenario = $ruleset->getScenario();
+
+        return is_string($scenario) ? $scenario : null;
+    }
+
+    /**
+     * The row-count, required-cell and relation-source errors of the value.
+     *
+     * @return list<string>
+     */
+    private function rowErrors(ElementInterface $element): array
+    {
+        $rows = $element->getFieldValue($this->handle());
         $rows = is_array($rows) ? $rows : [];
+        $errors = [];
 
         if ($this->minRows && count($rows) < $this->minRows) {
-            $element->addError($handle, Craft::t('smart-table', 'Not enough rows.'));
+            $errors[] = Craft::t('smart-table', 'Not enough rows.');
         }
         if ($this->maxRows && count($rows) > $this->maxRows) {
-            $element->addError($handle, Craft::t('smart-table', 'Too many rows.'));
+            $errors[] = Craft::t('smart-table', 'Too many rows.');
         }
 
         foreach ($rows as $row) {
@@ -794,14 +913,16 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
                 $cell = $row[$colId] ?? null;
 
                 if (!empty($column['required']) && $this->cellIsEmpty($this->columnType($column), $cell)) {
-                    $element->addError($handle, Craft::t('smart-table', '“{heading}” is required.', [
+                    $errors[] = Craft::t('smart-table', '“{heading}” is required.', [
                         'heading' => $this->columnHeading($column),
-                    ]));
+                    ]);
                 }
 
-                $this->validateRelationSource($element, $column, $cell);
+                array_push($errors, ...$this->relationSourceErrors($column, $cell));
             }
         }
+
+        return $errors;
     }
 
     /**
@@ -815,28 +936,32 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
      * ran before validateRows() is ever called) rather than re-querying.
      *
      * @param ColumnConfig $column
+     * @return list<string>
      */
-    private function validateRelationSource(ElementInterface $element, array $column, mixed $cell): void
+    private function relationSourceErrors(array $column, mixed $cell): array
     {
         $elementClass = self::relationElementClass($this->columnType($column));
         if ($elementClass === null || !is_array($cell)) {
-            return;
+            return [];
         }
 
         $sourceIds = self::relationSourceIds($elementClass, $column);
         if ($sourceIds === []) {
-            return;
+            return [];
         }
 
+        $errors = [];
         /** @var array<int, ElementInterface> $cell */
         foreach ($cell as $el) {
             if (array_intersect(self::relationSourceIdsOf($elementClass, $el), $sourceIds) === []) {
-                $element->addError($this->handle(), Craft::t('smart-table', '“{title}” isn’t allowed in the “{heading}” column.', [
+                $errors[] = Craft::t('smart-table', '“{title}” isn’t allowed in the “{heading}” column.', [
                     'title' => (string)$el,
                     'heading' => $this->columnHeading($column),
-                ]));
+                ]);
             }
         }
+
+        return $errors;
     }
 
     /**
@@ -1344,7 +1469,7 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
             throw new InvalidConfigException('Could not open a temporary stream for CSV export.');
         }
 
-        fputcsv($fh, ['isHeader', 'rowClass', ...$columns]);
+        fputcsv($fh, ['isHeader', 'rowClass', ...$columns], escape: '\\');
         foreach ($exportedRows as $row) {
             $line = [
                 !empty($row['isHeader']) ? '1' : '',
@@ -1362,7 +1487,7 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
                     $line[] = '';
                 }
             }
-            fputcsv($fh, $line);
+            fputcsv($fh, $line, escape: '\\');
         }
 
         rewind($fh);
@@ -1398,7 +1523,7 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
         // trailing one — skip it here too, rather than misreading it as a
         // one-column header and rejecting every real row that follows.
         do {
-            $header = fgetcsv($fh);
+            $header = fgetcsv($fh, escape: '\\');
         } while ($header === [null] && !feof($fh));
         if ($header === false || $header === [null]) {
             fclose($fh);
@@ -1415,7 +1540,7 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
 
         $rows = [];
         $lineNumber = 1;
-        while (($line = fgetcsv($fh)) !== false) {
+        while (($line = fgetcsv($fh, escape: '\\')) !== false) {
             $lineNumber++;
             // A blank line parses as a single null field, indistinguishable
             // from a genuine empty value in a one-column table. Only treat it
@@ -1665,7 +1790,16 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
         }
 
         $sourceField = Craft::$app->getFields()->getFieldByUid($this->toolbarSourceFieldUid);
-        if (!$sourceField instanceof CkeditorField) {
+        // craft\ckeditor\Field doesn't exist on Craft 6 at all (the ckeditor
+        // package ships no legacy bridge — confirmed, unlike core Craft
+        // namespaces). `instanceof` against a nonexistent class silently
+        // returns false rather than erroring, so without this second check
+        // this method would always fall through to the default toolbar on
+        // Craft 6, silently — no error, just the "reuse toolbar" feature
+        // quietly never working. Both checks are safe on both platforms:
+        // whichever class doesn't exist on the running platform just never
+        // matches.
+        if (!$sourceField instanceof CkeditorField && !$sourceField instanceof NativeCkeditorField) {
             return self::DEFAULT_TOOLBAR;
         }
 
@@ -1678,11 +1812,26 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
         $view = Craft::$app->getView();
         $view->registerAssetBundle(SmartTableFieldAsset::class);
 
+        // Craft 6: there's no AssetBundle to depend on anymore (see
+        // SmartTableFieldAsset), so the field-settings-specific CKEditor
+        // assets (used by the toolbar preview below) need registering
+        // directly through the new service.
+        if (class_exists(CkeditorAssets::class)) {
+            app(CkeditorAssets::class)->registerFieldSettingsAssets();
+        }
+
         $inputId = 'columns';
+        $craft6Ui = class_exists(UiControl::class);
         $rows = [];
         foreach ($this->columns as $colId => $column) {
             $row = $column;
-            $row['source'] = $this->sourceCellHtml($inputId, $colId, $column);
+            // Craft 6's <craft-table-ui> owns cell values in Vue — pre-rendered
+            // checkbox HTML (Craft 5) never participates in that model. Pass
+            // selected handles + per-row options instead; Choice mounts a
+            // real multi-select control (see source column config below).
+            $row['source'] = $craft6Ui
+                ? $this->sourceCellValue($column)
+                : $this->sourceCellHtml($inputId, $colId, $column);
             $rows[$colId] = $row;
         }
 
@@ -1731,7 +1880,18 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
                 'source' => [
                     'headingHtml' => $this->markerHeadingHtml(Craft::t('smart-table', 'Relation source'), ['smarttable-settings-source-col' => true]),
                     'info' => Craft::t('smart-table', 'Select the sections, volumes, category groups, or user groups this column’s relations are limited to. Leave blank to allow any.'),
-                    'type' => 'html',
+                    ...($craft6Ui
+                        // Pre-built Choice with the full option list: TableColumn::control()
+                        // returns a provided `control` as-is and never reapplies
+                        // per-row cellOptions onto it, so type-specific options
+                        // can't be swapped per row. Union of every relations
+                        // type's sources is still correct — validateColumns()
+                        // rejects handles that don't exist for the chosen type.
+                        ? ['control' => Choice::make([])
+                            ->multiple()
+                            ->presentation(ChoicePresentation::Checkboxes)
+                            ->options($this->allRelationSourceChoiceOptions()), ]
+                        : self::rawHtmlColumnType()),
                     'class' => 'smarttable-conditional-cell',
                 ],
                 'width' => [
@@ -1815,8 +1975,14 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
         }
 
         $view = Craft::$app->getView();
-        // SmartTableFieldAsset depends on CkeditorAsset, which registers it too.
+        // SmartTableFieldAsset depends on CkeditorAsset, which registers it too
+        // on Craft 5. Craft 6 has no such AssetBundle (see SmartTableFieldAsset),
+        // so the editor assets this field's rich-text cells need go through the
+        // new service directly instead.
         $view->registerAssetBundle(SmartTableFieldAsset::class);
+        if (class_exists(CkeditorAssets::class)) {
+            app(CkeditorAssets::class)->registerEditorAssets();
+        }
 
         $inputId = $this->getInputId();
         $rows = is_array($value) ? $value : [];
@@ -1826,18 +1992,38 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
             $type = $this->columnType($column);
             $elementClass = self::relationElementClass($type);
             if ($elementClass !== null) {
-                $cols[$colId] = $this->relationsColumnConfig($colId, $this->columnHeading($column), $type);
+                $nativeControl = class_exists(UiControl::class);
+                $cols[$colId] = $this->relationsColumnConfig($colId, $this->columnHeading($column), $type, $elementClass, $column);
                 foreach ($rows as $rowId => &$row) {
                     if (!is_array($row)) {
                         continue;
                     }
-                    $row[$colId] = $this->relationsCellHtml($inputId, $rowId, $colId, $elementClass, $column, $row[$colId] ?? []);
+                    $cell = $row[$colId] ?? [];
+                    // Craft 6: ElementSelect (relationsColumnConfig()'s
+                    // 'control' there) resolves elements from a plain list
+                    // of ids itself — the same list serializeValue() already
+                    // stores, confirmed via relationCellToIds(), the exact
+                    // helper it uses — so the cell's value just needs to be
+                    // that list, not pre-rendered HTML.
+                    $row[$colId] = $nativeControl
+                        ? self::relationCellToIds(is_array($cell) ? $cell : [])
+                        : $this->relationsCellHtml($inputId, $rowId, $colId, $elementClass, $column, $cell);
                 }
                 unset($row);
             } else {
+                $richtextControl = $type === 'richtext' && class_exists(UiControl::class);
                 $cols[$colId] = [
                     'heading' => $this->columnHeading($column),
-                    'type' => $type,
+                    ...($richtextControl
+                        // Craft 6: editableTable's 'richtext' column type doesn't
+                        // exist in the rewritten Ui\Controls\TableColumn at all.
+                        // An empty CkeditorControl::make([]) mounts but throws
+                        // TypeError (module.default is not a function) — the
+                        // Vue component needs a real editor module + assets.
+                        // richTextControl() builds the same shape Craft's own
+                        // CKEditor field uses, scoped to this field's toolbar.
+                        ? ['control' => $this->richTextControl()]
+                        : ['type' => $type]),
                 ];
                 if ($type === 'select') {
                     $cols[$colId]['options'] = $this->selectOptions($column);
@@ -1959,6 +2145,126 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
     }
 
     /**
+     * Craft 6 only. A CkeditorControl configured with a real editor module,
+     * assets, and globals — what the Vue `ckeditor:editor` component needs
+     * to mount. Mirrors CraftCms\Ckeditor\Field::uiControl()'s construction,
+     * trimmed to the toolbar buttons this field actually supports.
+     */
+    private function richTextControl(): CkeditorControl
+    {
+        $toolbar = $this->resolvedToolbar();
+        $assets = app(CkeditorAssets::class);
+        [$imports, $pluginRefs, $namespaces] = CkeditorConfig::getImports(
+            $toolbar,
+            ['MediaEmbedToolbar', 'WordCount'],
+            null,
+        );
+
+        $uiLanguage = CkeditorAssets::uiLanguage();
+        $importCompliantUiLanguage = CkeditorAssets::getImportCompliantLanguage($uiLanguage);
+        $configPlugins = '[' . implode(',', $pluginRefs) . ']';
+        $licenseKey = Json::encode(app(CkeditorSettings::class)->getLicenseKey());
+        $toolbarJs = Json::encode($toolbar);
+        $languageJs = Json::encode([
+            'ui' => $uiLanguage,
+            'content' => Craft::$app->language,
+        ]);
+
+        $module = <<<JS
+$imports
+import coreTranslations from 'ckeditor5/translations/$importCompliantUiLanguage.js';
+import {create} from '@craftcms/ckeditor';
+
+export default async function (element, options = {}) {
+  const config = {
+    translations: [coreTranslations],
+    language: $languageJs,
+    licenseKey: $licenseKey,
+    plugins: $configPlugins,
+    removePlugins: ['MediaEmbedToolbar', 'WordCount'],
+    toolbar: {items: $toolbarJs},
+    craftOwner: options.owner ?? null,
+  };
+  const editor = await create(element, config);
+  if (options.readOnly) {
+    editor.enableReadOnlyMode('craft-read-only');
+  }
+  return editor;
+}
+JS;
+
+        $editorAssets = $assets->editorAssetUrls();
+        $packageAssets = $assets->packageAssetUrls($namespaces);
+        $containerId = sprintf('cke-smarttable-%s', StringHelper::randomString(10));
+
+        return CkeditorControl::make([])
+            ->module($module)
+            ->containerId($containerId)
+            ->assets(array_map(
+                static fn(string $key): array => array_values(array_unique([
+                    ...($editorAssets[$key] ?? []),
+                    ...($packageAssets[$key] ?? []),
+                ])),
+                ['styles' => 'styles', 'scripts' => 'scripts', 'modules' => 'modules'],
+            ))
+            ->globals($assets->editorGlobals());
+    }
+
+    /**
+     * Craft 6 settings cell for Relation source: the selected handles only.
+     * Option lists live on the column's Choice control (see getSettingsHtml()).
+     *
+     * @param ColumnConfig $column
+     * @return array<int, string>
+     */
+    private function sourceCellValue(array $column): array
+    {
+        $raw = $column['source'] ?? null;
+        $hasErrors = is_array($raw) && array_key_exists('value', $raw) && !empty($raw['hasErrors']);
+
+        return self::sourceHandles(['source' => $hasErrors ? $raw['value'] : $raw]);
+    }
+
+    /**
+     * Every relations type's sources as Choice options, labeled with the
+     * element kind so a section handle and a volume handle that share a
+     * name stay distinguishable in the settings checklist.
+     *
+     * @return list<array{label: string, value: string}>
+     */
+    private function allRelationSourceChoiceOptions(): array
+    {
+        $options = [];
+        $seen = [];
+        foreach (self::COLUMN_TYPES as $typeKey => $type) {
+            $elementClass = $type['elementType'] ?? null;
+            if ($elementClass === null) {
+                continue;
+            }
+            $kind = match ($elementClass) {
+                Entry::class => Craft::t('smart-table', 'Entries'),
+                Asset::class => Craft::t('smart-table', 'Assets'),
+                Category::class => Craft::t('smart-table', 'Categories'),
+                User::class => Craft::t('smart-table', 'Users'),
+                default => $typeKey,
+            };
+            foreach (self::allSourcesFor($elementClass) as $source) {
+                $handle = $source['handle'];
+                if ($handle === '' || isset($seen[$handle])) {
+                    continue;
+                }
+                $seen[$handle] = true;
+                $options[] = [
+                    'label' => $kind . ': ' . $source['name'],
+                    'value' => $handle,
+                ];
+            }
+        }
+
+        return $options;
+    }
+
+    /**
      * The CP counterpart to exportLinksHtml() — a plain file input disguised
      * as a link (a `<label for>` pointing at a visually-hidden `<input
      * type="file">` opens the native file picker with no JS needed for that
@@ -2020,24 +2326,73 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
     }
 
     /**
-     * Relation cells are rendered as raw HTML (Craft's element-select widget),
-     * not a form-serializable scalar, so this column maps to editableTable.twig's
-     * 'html' type. The heading carries data attributes so the client JS can find
-     * this column's position and element type when a new row needs a fresh
-     * picker (see smart-table-field.js) — Craft's own table markup has no other
-     * way to identify which column a cloned cell belongs to.
+     * The column-config fragment for a cell whose value is pre-built HTML,
+     * rendered verbatim — editableTable.twig's old `'html'` column type on
+     * Craft 5, and RawHtmlControl on Craft 6, where that type doesn't exist
+     * at all (confirmed empirically, see RawHtmlControl's docblock).
      *
-     * @return array{headingHtml: string, type: string}
+     * @return array{type: string}|array{control: UiControl}
      */
-    private function relationsColumnConfig(int|string $colId, string $heading, string $typeKey): array
+    private static function rawHtmlColumnType(): array
+    {
+        return class_exists(UiControl::class)
+            ? ['control' => RawHtmlControl::make([])]
+            : ['type' => 'html'];
+    }
+
+    /**
+     * On Craft 5, relation cells are rendered as raw HTML (Craft's
+     * element-select widget), not a form-serializable scalar, so this
+     * column maps to editableTable.twig's 'html' type. The heading
+     * carries data attributes so the client JS can find this column's
+     * position and element type when a new row needs a fresh picker (see
+     * smart-table-field.js) — Craft's own table markup has no other way
+     * to identify which column a cloned cell belongs to.
+     *
+     * On Craft 6, the column uses ElementSelect directly — Craft's own
+     * native relation-picker control, already registered client-side
+     * (confirmed: its component resolves correctly even for a real,
+     * saved row in the browser, unlike RawHtmlControl, which has no
+     * client component of its own at all — see that class's docblock).
+     * No pre-rendered HTML needed; see inputHtml()'s caller for the
+     * matching per-cell value change this requires.
+     *
+     * @param ColumnConfig $column
+     * @return array{headingHtml: string, type?: string, control?: UiControl}
+     */
+    private function relationsColumnConfig(int|string $colId, string $heading, string $typeKey, string $elementClass, array $column): array
     {
         return [
             'headingHtml' => $this->markerHeadingHtml($heading, [
                 'smarttable-relations-col' => $colId,
                 'smarttable-relations-type' => $typeKey,
             ]),
-            'type' => 'html',
+            ...self::relationsControlType($elementClass, $column),
         ];
+    }
+
+    /**
+     * @param ColumnConfig $column
+     * @return array{type: string}|array{control: UiControl}
+     */
+    private static function relationsControlType(string $elementClass, array $column): array
+    {
+        if (!class_exists(UiControl::class)) {
+            return ['type' => 'html'];
+        }
+
+        $restriction = self::relationPickerRestriction($elementClass, $column);
+        $control = ElementSelect::make([])
+            ->elementType($elementClass)
+            ->viewMode(ElementSelect::VIEW_MODE_LIST_INLINE);
+        if ($restriction['criteria'] !== []) {
+            $control->criteria($restriction['criteria']);
+        }
+        if ($restriction['sources'] !== []) {
+            $control->sources($restriction['sources']);
+        }
+
+        return ['control' => $control];
     }
 
     /**

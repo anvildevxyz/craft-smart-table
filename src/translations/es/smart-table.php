@@ -28,6 +28,7 @@ return [
     'Import CSV' => 'Importar CSV',
     'Max Rows' => 'Filas máx.',
     'Min Rows' => 'Filas mín.',
+    'Min Rows must be less than or equal to Max Rows.' => 'El número mínimo de filas debe ser menor o igual al número máximo de filas.',
     'Missing field' => 'Campo faltante',
     'Not enough rows.' => 'No hay suficientes filas.',
     'Relation source' => 'Origen de la relación',
@@ -48,4 +49,8 @@ return [
     '“{heading}” is required.' => '“{heading}” es obligatorio.',
     '“{title}” isn’t allowed in the “{heading}” column.' => '“{title}” no está permitido en la columna “{heading}”.',
     '{handle} (missing)' => '{handle} (faltante)',
+    'Entries' => 'Entradas',
+    'Assets' => 'Recursos',
+    'Categories' => 'Categorías',
+    'Users' => 'Usuarios',
 ];

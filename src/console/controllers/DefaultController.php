@@ -54,7 +54,7 @@ class DefaultController extends Controller
         }
 
         /** @var \craft\base\ElementInterface|null $element */
-        $element = Craft::$app->getElements()->getElementById($elementId); // @phpstan-ignore-line
+        $element = Craft::$app->getElements()->getElementById($elementId);
         if ($element === null) {
             $this->stderr("Element $elementId not found.\n");
             return ExitCode::DATAERR;

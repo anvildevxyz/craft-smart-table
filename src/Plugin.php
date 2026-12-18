@@ -3,12 +3,15 @@
 namespace anvildevxyz\smarttable;
 
 use anvildevxyz\smarttable\fields\SmartTableField;
+use anvildevxyz\smarttable\ui\RawHtmlControl;
 use Craft;
 use craft\base\Plugin as BasePlugin;
 use craft\events\RegisterComponentTypesEvent;
 use craft\events\RegisterTemplateRootsEvent;
 use craft\services\Fields;
 use craft\web\View;
+use CraftCms\Cms\Ui\Controls\Control;
+use CraftCms\Cms\Ui\UiControlTypes;
 use yii\base\Event;
 
 class Plugin extends BasePlugin
@@ -40,6 +43,17 @@ class Plugin extends BasePlugin
                 $event->roots['smart-table'] = __DIR__ . '/templates';
             }
         );
+
+        // Craft 6 only: editableTable's old 'type' => 'html' column type
+        // (used by this field's relation cells and the settings screen's
+        // relation-source picker) doesn't exist in the rewritten Ui\Controls
+        // system at all — confirmed, not a rename. RawHtmlControl replaces
+        // it; it has to be registered once, here, before anything tries to
+        // use it (see RawHtmlControl's own docblock for why this is safe
+        // and correct, not a workaround).
+        if (class_exists(Control::class)) {
+            app(UiControlTypes::class)->register(RawHtmlControl::class);
+        }
     }
 
     public static function displayName(): string

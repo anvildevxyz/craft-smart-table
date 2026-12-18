@@ -115,10 +115,18 @@ tr.smarttable-header-row {
   color: var(--error-color);
 }
 
+/* Craft 5: settings JS toggles --visible when the row type needs the column. */
 tbody .smarttable-conditional-cell > * {
   visibility: hidden;
 }
 
 tbody .smarttable-conditional-cell.smarttable-conditional-cell--visible > * {
+  visibility: visible;
+}
+
+/* Craft 6: <craft-table-ui> has no EditableTable settings JS — show the
+   Dropdown options / Relation source columns always rather than leaving
+   them permanently visibility:hidden. */
+.smarttable-settings:has(craft-table-ui) tbody .smarttable-conditional-cell > * {
   visibility: visible;
 }
