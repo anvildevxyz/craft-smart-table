@@ -1469,7 +1469,7 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
             throw new InvalidConfigException('Could not open a temporary stream for CSV export.');
         }
 
-        fputcsv($fh, ['isHeader', 'rowClass', ...$columns]);
+        fputcsv($fh, ['isHeader', 'rowClass', ...$columns], escape: '\\');
         foreach ($exportedRows as $row) {
             $line = [
                 !empty($row['isHeader']) ? '1' : '',
@@ -1487,7 +1487,7 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
                     $line[] = '';
                 }
             }
-            fputcsv($fh, $line);
+            fputcsv($fh, $line, escape: '\\');
         }
 
         rewind($fh);
@@ -1523,7 +1523,7 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
         // trailing one — skip it here too, rather than misreading it as a
         // one-column header and rejecting every real row that follows.
         do {
-            $header = fgetcsv($fh);
+            $header = fgetcsv($fh, escape: '\\');
         } while ($header === [null] && !feof($fh));
         if ($header === false || $header === [null]) {
             fclose($fh);
@@ -1540,7 +1540,7 @@ class SmartTableField extends Field implements InputSchemaFieldInterface, Previe
 
         $rows = [];
         $lineNumber = 1;
-        while (($line = fgetcsv($fh)) !== false) {
+        while (($line = fgetcsv($fh, escape: '\\')) !== false) {
             $lineNumber++;
             // A blank line parses as a single null field, indistinguishable
             // from a genuine empty value in a one-column table. Only treat it
