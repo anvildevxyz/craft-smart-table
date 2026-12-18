@@ -841,8 +841,22 @@
       return;
     }
 
-    const newKey = nextKeyedRowId(tableValue);
     const clone = structuredClone(tableValue[sourceKey]);
+    // A list-valued table puts a row with a key it does not know (such as
+    // `new1`) last, and cuts a longer plain list back to its old row count.
+    // So add the copy as a new last row first, then write the rows again as
+    // a list of the same length, with the copy directly below its source
+    // row, the same as on Craft 5.
+    if (Array.isArray(tableValue)) {
+      const appended = Object.fromEntries(tableValue.map((row, index) => [String(index), row]));
+      appended[nextKeyedRowId(appended)] = clone;
+      api.setValue(path, appended);
+      const rows = tableValue.slice();
+      rows.splice(Number(sourceKey) + 1, 0, clone);
+      setTimeout(() => api.setValue(path, rows), 0);
+      return;
+    }
+    const newKey = nextKeyedRowId(tableValue);
     const rebuilt = {};
     for (const key of Object.keys(tableValue)) {
       rebuilt[key] = tableValue[key];
@@ -860,7 +874,7 @@
     }
     const button = document.createElement('craft-button');
     button.setAttribute('type', 'button');
-    button.setAttribute('icon', 'duplicate');
+    button.setAttribute('icon', 'clone');
     button.setAttribute('variant', 'plain');
     button.setAttribute('size', 'small');
     button.setAttribute('aria-label', Craft.t('smart-table', 'Duplicate row'));
@@ -878,6 +892,108 @@
     }
   }
 
+  // Craft 6 has no Garnish row action menu to hang the Header row item on
+  // (see addHeaderRowAction()), so the row gets a toggle button instead. It
+  // writes the row's hidden _isHeader value through the table's own state.
+  function addHeaderRowButtonCraftTableUi(root, table, tr) {
+    const actions = tr.querySelector('td.row-actions .flex, td.row-actions');
+    if (!actions || tr.querySelector('[data-smarttable-header-toggle]')) {
+      return;
+    }
+    const button = document.createElement('craft-button');
+    button.setAttribute('type', 'button');
+    button.setAttribute('icon', 'heading');
+    button.setAttribute('variant', 'plain');
+    button.setAttribute('size', 'small');
+    button.setAttribute('aria-label', Craft.t('smart-table', 'Header row'));
+    button.setAttribute('aria-pressed', 'false');
+    button.setAttribute('data-smarttable-header-toggle', '1');
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      toggleHeaderRowCraftTableUi(root, tr);
+    });
+    const duplicateBtn = actions.querySelector('[data-smarttable-duplicate]');
+    const deleteBtn = actions.querySelector('craft-button[icon="trash"], craft-button[aria-label*="Delete"]');
+    const before = duplicateBtn || deleteBtn;
+    if (before) {
+      before.before(button);
+    } else {
+      actions.appendChild(button);
+    }
+  }
+
+  function toggleHeaderRowCraftTableUi(root, tr) {
+    const api = uiApiFor(root);
+    const path = tableValuePath(root);
+    if (!api || !path.length) {
+      return;
+    }
+    const tableValue = readTableValue(api, path) || {};
+    const key = rowKeyForTr(tr, tableValue);
+    if (key === null || !tableValue[key]) {
+      return;
+    }
+    const on = tableValue[key]._isHeader === '1' || tableValue[key]._isHeader === true;
+    tableValue[key]._isHeader = on ? '' : '1';
+    api.setValue(path, tableValue);
+    // The legacy wrapper keeps its own copy of the form values and updates
+    // it only on a bubbling input event from a named control.
+    setTimeout(() => {
+      tr.querySelector('input[name$="[_isHeader]"]')?.dispatchEvent(new Event('input', {bubbles: true}));
+      tr.classList.toggle('smarttable-header-row', !on);
+      tr.querySelector('[data-smarttable-header-toggle]')?.setAttribute('aria-pressed', String(!on));
+    }, 0);
+  }
+
+  // Craft 6: the element editor reads a legacy field's value from the named
+  // form controls in its DOM (craft-legacy-html-control). The CKEditor cell
+  // control only renders an unnamed source <textarea>, so without a name the
+  // rich text cell is never posted, and every save clears it. Give that
+  // textarea the cell's name and keep it in step with the editor's data.
+  function controlPathToName(path) {
+    return path.length ? path[0] + path.slice(1).map((part) => `[${part}]`).join('') : '';
+  }
+
+  function bindRichTextCellNames(tr) {
+    tr.querySelectorAll('[data-ui-control-path]').forEach((field) => {
+      const container = field.querySelector('.ckeditor-container');
+      const source = container?.querySelector(':scope > textarea');
+      if (!source) {
+        return;
+      }
+      let path;
+      try {
+        path = JSON.parse(field.getAttribute('data-ui-control-path'));
+      } catch (e) {
+        return;
+      }
+      const name = Array.isArray(path) ? controlPathToName(path.map(String)) : '';
+      if (name && source.name !== name) {
+        source.name = name;
+      }
+      const editor = container.querySelector('.ck-editor__editable')?.ckeditorInstance;
+      if (!editor || source.__smartTableEditor === editor) {
+        return;
+      }
+      source.__smartTableEditor = editor;
+      // The legacy wrapper restores named controls from its own copy of the
+      // form values, and updates that copy only on a bubbling input event.
+      const sync = () => {
+        const data = editor.getData();
+        if (source.value === data) {
+          return;
+        }
+        source.value = data;
+        source.dispatchEvent(new Event('input', {bubbles: true}));
+      };
+      if (!source.value) {
+        source.value = editor.getData();
+      }
+      editor.model.document.on('change:data', sync);
+    });
+  }
+
   function initCraftTableUiValueGrid(root) {
     if (root.dataset.smarttableUiBound) {
       return;
@@ -892,10 +1008,17 @@
     const syncRows = () => {
       dataRows(table).forEach((tr) => {
         addDuplicateRowButtonCraftTableUi(root, table, tr);
+        addHeaderRowButtonCraftTableUi(root, table, tr);
+        bindRichTextCellNames(tr);
         // Header styling still uses the hidden _isHeader column value when present.
         const headerInput = tr.querySelector('[data-column="_isHeader"] input, input[name*="[_isHeader]"]');
         if (headerInput) {
-          tr.classList.toggle('smarttable-header-row', headerInput.value === '1' || headerInput.value === 'true');
+          const isHeader = headerInput.value === '1' || headerInput.value === 'true';
+          tr.classList.toggle('smarttable-header-row', isHeader);
+          const toggle = tr.querySelector('[data-smarttable-header-toggle]');
+          if (toggle && toggle.getAttribute('aria-pressed') !== String(isHeader)) {
+            toggle.setAttribute('aria-pressed', String(isHeader));
+          }
         }
       });
     };
